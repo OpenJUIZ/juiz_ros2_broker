@@ -158,9 +158,10 @@ for rmw in "${RMW_LIST[@]}"; do
     "$dir/juiz.log" 'RECV ros_chatter {"data":"hello from ros"}'
   check "$rmw: pub /ros_twist" pub_and_wait /ros_twist geometry_msgs/msg/Twist "{linear: {x: 1.5}, angular: {z: -0.5}}" \
     "$dir/juiz.log" 'RECV ros_twist' '"x":1.5' '"z":-0.5'
+  # 取り込んだ型は ROS 2 の .msg から作るので (import-ros2 と同じ)、float64[<=1] の limit は列になる
   check "$rmw: pub /ros_status (own type)" pub_and_wait /ros_status acme_robot_msgs/msg/Status \
     "{name: ros, count: 3, mode: RUN, wheels: [{speed: 1.5}], limit: [2.5], blob: [1, 2]}" \
-    "$dir/juiz.log" 'RECV ros_status' '"name":"ros"' '"limit":2.5' '"blob":"AQI="' '"wheels":[{"speed":1.5}]'
+    "$dir/juiz.log" 'RECV ros_status' '"name":"ros"' '"limit":[2.5]' '"blob":"AQI="' '"wheels":[{"speed":1.5}]'
   check "$rmw: demo talker -> /ros_chatter" bash -c \
     "timeout 10 ros2 run demo_nodes_cpp talker --ros-args -r chatter:=ros_chatter >'$dir/talker.log' 2>&1; grep -q 'RECV ros_chatter {\"data\":\"Hello World: ' '$dir/juiz.log'"
 
