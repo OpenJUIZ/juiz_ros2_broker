@@ -65,13 +65,14 @@ brokers:
       from_juiz: false           # ほかの juiz が出した ROS 2 の topic も取り込む
       generic_value: false       # 型の無い Topic などを汎用の型 juiz_msgs/msg/Value で出す
       schema_service: true       # 型の名前から schema を返す ROS 2 のサービス /juiz/get_schema
+      type_description_service: true  # ノードの型記述サービス ~/get_type_description (REP-2016)
       topics:
         - juiz: cmd_vel                       # juiz の Topic の名前
           direction: to_ros                   # to_ros / from_ros / both / none
           ros_name: /turtle1/cmd_vel
-        - ros_name: /scan                     # 取り込むときは ros_name と type が要る
+        - ros_name: /scan                     # 取り込むときは ros_name が要る
           direction: from_ros
-          type: sensor_msgs/msg/LaserScan
+          type: sensor_msgs/msg/LaserScan     # 省くと、書き手のノードの型記述サービスから取る (Jazzy 以降)
           qos: { profile: sensor_data }
         - ros_name: /map
           juiz: map
@@ -136,6 +137,19 @@ juiz_value::Value v = juiz_value::decode(msg);      // v["position"]["x"].as_dou
 ```
 
 `/juiz/get_schema`(`juiz_msgs/srv/GetSchema`)は、そのブローカーが出している・取り込んでいる Topic の型にだけ答え、知らない型には答えません(同じドメインの juiz がみな同じ名前で出すため)。呼ぶときは待ち時間を決めてください。
+
+### .msg の無い型(型記述サービス)
+
+取り込む topic の `type` を省くか、その .msg が見つからないときは、書き手のノードの型記述サービス(REP-2016、`<node>/get_type_description`、ROS 2 Jazzy 以降の rclcpp・rclpy のノードは既定で出す)から型を取ります(仕様 §7.7)。書き手が見えるまで、その Topic は juiz に現れません。見えて型が取れたところで Topic ができ、型が `juiz type list` に載り、先に subscribe していた Process にも値が届きます。取った型を .jidl にするには、動いている juiz から書き出します。
+
+```sh
+juiz -s http://robot1:8000 idl import-ros2 --from-system -o types/             # 取り込んだ ROS 2 の型を全部
+juiz -s http://robot1:8000 idl import-ros2 --from-system -t acme_msgs/msg/Foo -o types/
+```
+
+- 型記述サービスは .msg の定数とコメントを返さないことがあるので、そのときの型には定数が入りません。
+- ROS 2 Humble のノードには型記述サービスが無い(型ハッシュも載せない)ので、`msg_paths` か `AMENT_PREFIX_PATH` に .msg を置いてください。
+- ブローカーのノードも `~/get_type_description` で、出している・取り込んでいる Topic の ROS 2 の型(と .msg の文)を答えます(`type_description_service: false` で止められます)。
 
 ROS 2 の標準メッセージのうち juiz_std に対応するもの(と std_msgs の基本型)の .msg は同梱しているので([ros2_msgs/](ros2_msgs/)、[NOTICE](NOTICE))、ROS 2 を入れていない機械でも出せます。ほかの ROS 2 の型を取り込むときは、ROS 2 の setup.bash を source した環境(`AMENT_PREFIX_PATH`)か、`msg_paths` に .msg を置いてください。
 

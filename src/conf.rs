@@ -47,7 +47,8 @@ pub struct TopicEntry {
     pub direction: Direction,
     /// ROS 名 (頭に `/` を付けたもの)。取り込むときは必須
     pub ros_name: Option<String>,
-    /// ROS の型 (`pkg/msg/Name`)。取り込むときは必須。出すときに書けば、その型で出す
+    /// ROS の型 (`pkg/msg/Name`)。取り込むときに省けば、書き手のノードの型記述サービスから取る (§7.7)。
+    /// 出すときに書けば、その型で出す
     pub ros_type: Option<String>,
     /// 全体の `qos` に重ねる QoS
     pub qos: Option<Value>,
@@ -63,6 +64,8 @@ pub struct Ros2Conf {
     pub generic_value: bool,
     /// 型の名前から schema を返すサービス /juiz/get_schema を出す (§8.3、既定 true)
     pub schema_service: bool,
+    /// ノードの型記述サービス ~/get_type_description を出す (§7.7、既定 true)
+    pub type_description_service: bool,
     pub from_juiz: bool,
     pub msg_paths: Vec<PathBuf>,
     pub type_maps: Vec<PathBuf>,
@@ -70,12 +73,13 @@ pub struct Ros2Conf {
     pub topics: Vec<TopicEntry>,
 }
 
-const KEYS: [&str; 10] = [
+const KEYS: [&str; 11] = [
     "export",
     "ros_namespace",
     "node_name",
     "generic_value",
     "schema_service",
+    "type_description_service",
     "from_juiz",
     "msg_paths",
     "type_maps",
@@ -243,6 +247,10 @@ impl Ros2Conf {
                 None | Some(Value::Null) => true,
                 _ => get_bool(obj, "schema_service", "ros2")?,
             },
+            type_description_service: match obj.get("type_description_service") {
+                None | Some(Value::Null) => true,
+                _ => get_bool(obj, "type_description_service", "ros2")?,
+            },
             from_juiz: get_bool(obj, "from_juiz", "ros2")?,
             msg_paths: get_paths(obj, "msg_paths", &base)?,
             type_maps: get_paths(obj, "type_maps", &base)?,
@@ -293,13 +301,8 @@ fn topic_entry(t: &Value, at: &str, qos: &QosProfile) -> Result<TopicEntry, Brok
             None => return Err(err(format!("{at} needs juiz or ros_name"))),
         },
     };
-    if direction.from_ros() {
-        if ros_name.is_none() {
-            return Err(err(format!("{at}: ros_name is needed to take a ROS 2 topic in (direction {direction:?})")));
-        }
-        if ros_type.is_none() {
-            return Err(err(format!("{at}: type (pkg/msg/Name) is needed to take a ROS 2 topic in")));
-        }
+    if direction.from_ros() && ros_name.is_none() {
+        return Err(err(format!("{at}: ros_name is needed to take a ROS 2 topic in (direction {direction:?})")));
     }
     let qos_v = obj.get("qos").filter(|q| !q.is_null()).cloned();
     if let Some(q) = &qos_v {
@@ -363,7 +366,10 @@ mod tests {
     fn errors() {
         let e = |r: Value| Ros2Conf::from_manifest(&json!({ "ros2": r })).unwrap_err().to_string();
         assert!(e(json!({"export": "all"})).contains("typed, listed or none"));
-        assert!(e(json!({"topics": [{"ros_name": "/a", "direction": "from_ros"}]})).contains("type"));
+        // type は省ける (型記述サービスから取る、§7.7)
+        let c = Ros2Conf::from_manifest(&json!({ "ros2": {"topics": [{"ros_name": "/a", "direction": "from_ros"}]} })).unwrap();
+        assert_eq!(c.topics[0].ros_type, None);
+        assert!(c.type_description_service);
         assert!(e(json!({"topics": [{"juiz": "a", "direction": "from_ros", "type": "std_msgs/msg/String"}]})).contains("ros_name"));
         assert!(e(json!({"topics": [{"juiz": "a"}, {"juiz": "a", "ros_name": "/b"}]})).contains("twice"));
         assert!(e(json!({"topics": [{"juiz": "a", "ros_name": "/x"}, {"juiz": "b", "ros_name": "x"}]})).contains("twice"));

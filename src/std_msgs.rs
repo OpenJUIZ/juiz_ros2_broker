@@ -28,6 +28,27 @@ pub const BUNDLED: &[(&str, &str)] = &[
     ("std_msgs/msg/String", include_str!("../ros2_msgs/std_msgs/msg/String.msg")),
 ];
 
+/// ROS 2 の型記述サービス (REP-2016、ros2-broker.md §7.7) の型。ROS 2 Jazzy の ros2/rcl_interfaces の
+/// type_description_interfaces のファイルをそのまま入れた (Apache-2.0、NOTICE)
+pub const TYPE_DESCRIPTION: &[(&str, &str)] = &[
+    ("type_description_interfaces/msg/Field", include_str!("../ros2_msgs/type_description_interfaces/msg/Field.msg")),
+    ("type_description_interfaces/msg/FieldType", include_str!("../ros2_msgs/type_description_interfaces/msg/FieldType.msg")),
+    (
+        "type_description_interfaces/msg/IndividualTypeDescription",
+        include_str!("../ros2_msgs/type_description_interfaces/msg/IndividualTypeDescription.msg"),
+    ),
+    ("type_description_interfaces/msg/KeyValue", include_str!("../ros2_msgs/type_description_interfaces/msg/KeyValue.msg")),
+    (
+        "type_description_interfaces/msg/TypeDescription",
+        include_str!("../ros2_msgs/type_description_interfaces/msg/TypeDescription.msg"),
+    ),
+    ("type_description_interfaces/msg/TypeSource", include_str!("../ros2_msgs/type_description_interfaces/msg/TypeSource.msg")),
+    (
+        "type_description_interfaces/srv/GetTypeDescription",
+        include_str!("../ros2_msgs/type_description_interfaces/srv/GetTypeDescription.srv"),
+    ),
+];
+
 /// juiz_msgs (ros2/juiz_msgs、ros2-broker.md §8.1) の .msg
 pub const JUIZ_MSGS: &[(&str, &str)] = &[("juiz_msgs/msg/Value", include_str!("../ros2/juiz_msgs/msg/Value.msg"))];
 
