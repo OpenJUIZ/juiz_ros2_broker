@@ -56,8 +56,11 @@ mkdir -p "$OUT/ws/src"
 log "writing and building acme_robot_msgs"
 "$BIN" write-msgs "$OUT/ws/src" || exit 1
 (cd "$OUT/ws" && colcon build --event-handlers console_direct+ >"$OUT/colcon.log" 2>&1) || { cat "$OUT/colcon.log"; exit 1; }
+# ROS 2 の setup.bash は未定義の変数を読むので、source の間だけ set -u をやめる
+set +u
 # shellcheck disable=SC1091
 source "$OUT/ws/install/setup.bash"
+set -u
 
 RESULTS=()
 FAILED=0
