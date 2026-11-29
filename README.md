@@ -63,6 +63,8 @@ brokers:
       type_maps: [./ros2_types.yaml]  # 型の対応表
       qos: { profile: default }  # default / sensor_data / system_default …、reliability・durability・history・depth で上書き
       from_juiz: false           # ほかの juiz が出した ROS 2 の topic も取り込む
+      generic_value: false       # 型の無い Topic などを汎用の型 juiz_msgs/msg/Value で出す
+      schema_service: true       # 型の名前から schema を返す ROS 2 のサービス /juiz/get_schema
       topics:
         - juiz: cmd_vel                       # juiz の Topic の名前
           direction: to_ros                   # to_ros / from_ros / both / none
@@ -85,8 +87,9 @@ brokers:
 | `boolean` / `int` / `long` / `float` / `double` / `string`・enum | `std_msgs/msg/Bool` / `Int32` / `Int64` / `Float32` / `Float64` / `String`(値は `data`) |
 | juiz_std の型(`juiz_std.geometry.Twist` など、datatype.md §25.2 の表) | ROS 2 の標準メッセージ(`geometry_msgs/msg/Twist` など)。両向き |
 | 取り込んだ ROS 2 の型(`ros2.<pkg>.msg.<Name>`) | `<pkg>/msg/<Name>` |
-| 独自の型 `acme.robot.Foo` | `acme_robot_msgs/msg/Foo`(フィールド名で対応。ROS 2 側の .msg は `juiz_idl::ros2::export_ros2` と同じ規則で作る) |
-| 型なし・`any`・`map` を含む型・`image` | 出さない |
+| 独自の型 `acme.robot.Foo` | `acme_robot_msgs/msg/Foo`(フィールド名で対応。ROS 2 側のパッケージは `juiz idl export-ros2` で書き出す) |
+| 型なし・`any`・`map` を含む型 | 出さない。`generic_value: true` なら `juiz_msgs/msg/Value` |
+| `image` | 出さない |
 
 - 取り込んだ ROS 2 の topic は juiz の Topic になり、型が `juiz type list` などに出ます(型は `juiz idl import-ros2` と同じ指紋なので、取り込んだ .jidl の型の引数を持つ Process をそのままつなげます)。
 - 二重配送しないように、ROS 2 に書くのは値を作った System だけで、juiz の書いた ROS 2 の topic(書き手の USER_DATA に `juiz=<UUID>;`)は既定で取り込みません。`direction: both` で自分の書いたものを受け直すこともありません。
@@ -101,6 +104,38 @@ types:
   - ros: geometry_msgs/msg/Twist
     std_map: false               # 既定の juiz_std への置き換えをやめる
 ```
+
+### ROS 2 の側で独自型を使う(juiz idl export-ros2)
+
+juiz の型を ROS 2 のメッセージのパッケージに書き出し、colcon でビルドします。ブローカーが出す型と同じ型(型ハッシュ RIHS01 も同じ)になるので、rclcpp・rclpy の型付きのコードで読み書きできます(仕様 §7.9)。
+
+```sh
+juiz idl export-ros2 robot.jidl -o ~/ros2_ws/src           # acme.robot.Status → acme_robot_msgs/msg/Status
+juiz idl export-ros2 app-0.1.0.juizapp -o ~/ros2_ws/src    # .juizapp の types/ から
+juiz -s http://robot1:8000 idl export-ros2 --from-system -o ~/ros2_ws/src   # 動いている juiz から
+cd ~/ros2_ws && colcon build
+```
+
+juiz では互換な変更(既定値つきのフィールドを足すなど)でも、ROS 2 では別の型になります。juiz の型を変えたら書き出し直してビルドし直してください。対応表(`type_maps`)を使っているときは、`--map`・`--rename`・`--no-std-map` で同じ対応を書きます。
+
+### 汎用の型 juiz_msgs/msg/Value
+
+`generic_value: true` にすると、型の無い Topic と ROS 2 の型にできない型(`map`・`any` を含む)の Topic を、`juiz_msgs/msg/Value`(`type_name`・`fingerprint`・`encoding`・`uint8[] data`)で出します。中身は juiz の値の MessagePack です。`topics` に `type: juiz_msgs/msg/Value` と書けば、型付きの Topic も汎用の型で出し、取り込むこともできます(取り込んだ Topic は型なし)。
+
+ROS 2 の側では、[ros2/juiz_msgs](ros2/juiz_msgs/) を colcon のワークスペースに入れてビルドし、読み取りライブラリで中身を開きます(仕様 §8)。
+
+```python
+import juiz_value                                   # Python (依存なし)
+v = juiz_value.decode(msg)                          # dict / list / str / int / float / bool / None
+schema = juiz_value.get_schema(node, msg.type_name, msg.fingerprint)   # /juiz/get_schema。答えが無ければ None
+```
+
+```cpp
+#include "juiz_msgs/value.hpp"                      // C++17、ヘッダだけ
+juiz_value::Value v = juiz_value::decode(msg);      // v["position"]["x"].as_double()、juiz_value::to_json(v)
+```
+
+`/juiz/get_schema`(`juiz_msgs/srv/GetSchema`)は、そのブローカーが出している・取り込んでいる Topic の型にだけ答え、知らない型には答えません(同じドメインの juiz がみな同じ名前で出すため)。呼ぶときは待ち時間を決めてください。
 
 ROS 2 の標準メッセージのうち juiz_std に対応するもの(と std_msgs の基本型)の .msg は同梱しているので([ros2_msgs/](ros2_msgs/)、[NOTICE](NOTICE))、ROS 2 を入れていない機械でも出せます。ほかの ROS 2 の型を取り込むときは、ROS 2 の setup.bash を source した環境(`AMENT_PREFIX_PATH`)か、`msg_paths` に .msg を置いてください。
 
@@ -129,7 +164,14 @@ ROS 2 そのものと通じるかは、ros:jazzy のコンテナで確かめま�
 ```sh
 cargo build --example ros2_interop
 source /opt/ros/jazzy/setup.bash
-scripts/ros2-interop.sh        # Fast DDS と Cyclone DDS で ros2 topic echo / pub、demo の talker / listener、独自型
+scripts/ros2-interop.sh        # Fast DDS と Cyclone DDS で ros2 topic echo / pub、demo の talker / listener、独自型、汎用の型
+```
+
+juiz_msgs の読み取りライブラリの試験は ROS 2 なしでも走ります(本体の CI でも走らせています)。
+
+```sh
+python3 ros2/juiz_msgs/test/test_juiz_value.py
+g++ -std=c++17 -I ros2/juiz_msgs/include ros2/juiz_msgs/test/test_value.cpp -o test_value && ./test_value
 ```
 
 rustorb-dds と rustorb-dds-ros2 は crates.io の同じ版(今は 0.4.0)にそろえます。juiz_types・juiz_idl も juiz の git の依存で、rev は juiz_sdk と同じにします(`juiz_idl::ros2::export_ros2` が crates.io に出るまで)。

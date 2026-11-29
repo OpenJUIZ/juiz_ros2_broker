@@ -18,6 +18,7 @@ use serde_json::Value;
 use crate::frame::Frame;
 use crate::name::BrokerName;
 use crate::participant::{self, SharedParticipant};
+use crate::schema_service::{self, SchemaService};
 use crate::topics::TopicLayer;
 use crate::crud_topics;
 
@@ -28,8 +29,10 @@ type CrudReplier = Replier<Frame, Frame>;
 
 /// 待ち受け中のサーバー。フィールドは書いた順に落ちるので、Topic の層と Replier を participant より先に置く
 pub struct Server {
+    /// 型の名前から schema を引くサービス (§8.3)。Topic の層より先に落とす
+    _schema: Option<SchemaService>,
     /// ROS 2 の Topic の層 (§5〜§9)
-    topics: TopicLayer,
+    topics: Arc<TopicLayer>,
     stop: Arc<AtomicBool>,
     recv: Option<JoinHandle<()>>,
     /// 処理中の要求のスレッド
@@ -57,7 +60,12 @@ pub(crate) fn start(manifest: &Value, host: ServerHost) -> Result<(Server, Strin
     let name = server_name(manifest)?;
     let participant = participant::get(name.domain_id)?;
     // conf の ros2: を先に読む (読めなければ起動しない、§10)
-    let topics = TopicLayer::start(manifest, &name.instance, participant.clone())?;
+    let topics = Arc::new(TopicLayer::start(manifest, &name.instance, participant.clone())?);
+    let schema = if topics.schema_service() {
+        Some(schema_service::start(&participant, topics.clone())?)
+    } else {
+        None
+    };
     let (request_topic, reply_topic) = crud_topics(&name.instance);
     let replier = {
         let dp = participant.participant();
@@ -119,7 +127,7 @@ pub(crate) fn start(manifest: &Value, host: ServerHost) -> Result<(Server, Strin
             })?
     };
     let actual = name.to_string();
-    Ok((Server { topics, stop, recv: Some(recv), requests, _replier: replier, participant, name }, actual))
+    Ok((Server { _schema: schema, topics, stop, recv: Some(recv), requests, _replier: replier, participant, name }, actual))
 }
 
 /// 同じドメインに同じ instance のサーバーがいたら警告を 1 回出す (§4.2)。出したら true

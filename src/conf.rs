@@ -61,6 +61,8 @@ pub struct Ros2Conf {
     pub ros_namespace: String,
     pub node_name: Option<String>,
     pub generic_value: bool,
+    /// 型の名前から schema を返すサービス /juiz/get_schema を出す (§8.3、既定 true)
+    pub schema_service: bool,
     pub from_juiz: bool,
     pub msg_paths: Vec<PathBuf>,
     pub type_maps: Vec<PathBuf>,
@@ -68,11 +70,12 @@ pub struct Ros2Conf {
     pub topics: Vec<TopicEntry>,
 }
 
-const KEYS: [&str; 9] = [
+const KEYS: [&str; 10] = [
     "export",
     "ros_namespace",
     "node_name",
     "generic_value",
+    "schema_service",
     "from_juiz",
     "msg_paths",
     "type_maps",
@@ -236,6 +239,10 @@ impl Ros2Conf {
             ros_namespace,
             node_name,
             generic_value: get_bool(obj, "generic_value", "ros2")?,
+            schema_service: match obj.get("schema_service") {
+                None | Some(Value::Null) => true,
+                _ => get_bool(obj, "schema_service", "ros2")?,
+            },
             from_juiz: get_bool(obj, "from_juiz", "ros2")?,
             msg_paths: get_paths(obj, "msg_paths", &base)?,
             type_maps: get_paths(obj, "type_maps", &base)?,
