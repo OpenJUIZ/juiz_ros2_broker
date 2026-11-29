@@ -30,10 +30,9 @@ plugin = []
 # rev を変えるときは juiz-rev.txt も変える (CI はその rev の juiz をビルドしてテストの相手にする)
 juiz_sdk = { git = "https://github.com/OpenJUIZ/juiz", rev = "0a635adadd4d5f9edc8c7b7a4655af0dd19966b1" }
 serde_json = "1"
-# DDS (純 Rust、MIT OR Apache-2.0)。ROS 2 層 (rustorb-dds-ros2) は crates.io にまだ無いので、両方を同じ rev の
-# git の依存にする (rustorb/rustorb-dds#133 のマージ後)。crates.io に出たら版の指定に替える (ros2-broker.md §11)
-rustorb-dds = { git = "https://github.com/rustorb/rustorb-dds", rev = "f805197bd3a3ec2618084d2e4e291299e3b392e9" }
-rustorb-dds-ros2 = { git = "https://github.com/rustorb/rustorb-dds", rev = "f805197bd3a3ec2618084d2e4e291299e3b392e9" }
+# DDS (純 Rust、MIT OR Apache-2.0) と その ROS 2 層。2 つは同じ版にそろえる (rustorb-dds の workspace で一緒に出る)
+rustorb-dds = "0.4.0"
+rustorb-dds-ros2 = "0.4.0"
 # DDS の標本の型 juiz::v1::Frame を書く (rustorb-idl の生成するコードと同じ形を手で書く)
 rustorb-typesupport = "0.6.0"
 # instance を省いたときの名前 juiz_<ホスト名>_<pid> (ros2-broker.md §3)

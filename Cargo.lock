@@ -2093,8 +2093,9 @@ checksum = "1e210e1a97b177e4691bfa48d522e1459d6e7ad6bb0b9335c5b1605c1ef8ecaf"
 
 [[package]]
 name = "rustorb-dds"
-version = "0.3.0"
-source = "git+https://github.com/rustorb/rustorb-dds?rev=f805197bd3a3ec2618084d2e4e291299e3b392e9#f805197bd3a3ec2618084d2e4e291299e3b392e9"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ed127783de6862a8e6794b85268c66ba40dba69c87204d99bc4bbf33a3aec690"
 dependencies = [
  "rustorb-rtps",
  "rustorb-typesupport",
@@ -2103,8 +2104,9 @@ dependencies = [
 
 [[package]]
 name = "rustorb-dds-ros2"
-version = "0.3.0"
-source = "git+https://github.com/rustorb/rustorb-dds?rev=f805197bd3a3ec2618084d2e4e291299e3b392e9#f805197bd3a3ec2618084d2e4e291299e3b392e9"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e9546086fde5879217fe5b6d582462965c5b086c9c37410c1b10527e3183d57"
 dependencies = [
  "rustorb-dds",
  "rustorb-xtypes",
@@ -2113,8 +2115,9 @@ dependencies = [
 
 [[package]]
 name = "rustorb-rtps"
-version = "0.3.0"
-source = "git+https://github.com/rustorb/rustorb-dds?rev=f805197bd3a3ec2618084d2e4e291299e3b392e9#f805197bd3a3ec2618084d2e4e291299e3b392e9"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "24405c3674c53c98fc35baa5bac883799771d8c35390749f78175453e052993a"
 dependencies = [
  "libc",
  "memmap2",
@@ -2135,8 +2138,9 @@ dependencies = [
 
 [[package]]
 name = "rustorb-xtypes"
-version = "0.3.0"
-source = "git+https://github.com/rustorb/rustorb-dds?rev=f805197bd3a3ec2618084d2e4e291299e3b392e9#f805197bd3a3ec2618084d2e4e291299e3b392e9"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ecdace554ca7bab5618b6106147604a9fb6c5f89c8d6f9e7002763ee0d10eb99"
 dependencies = [
  "rustorb-cdr",
  "rustorb-typesupport",
