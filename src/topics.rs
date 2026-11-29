@@ -352,6 +352,57 @@ impl TopicLayer {
         self.inner.library.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// conf の ros2: (service の層が読む、§17)
+    pub fn conf(&self) -> &Ros2Conf {
+        &self.inner.conf
+    }
+
+    /// 対応表 (§7.4)
+    pub fn maps(&self) -> &TypeMap {
+        &self.inner.maps
+    }
+
+    /// .msg・.srv を juiz の型にするときの探し先 (§7.6)
+    pub fn import_options(&self) -> Ros2ImportOptions {
+        self.inner.import_options()
+    }
+
+    /// juiz の型を ROS の型にするときの名前の対応 (§7.4・§7.8)
+    pub fn export_options(&self) -> Ros2ExportOptions {
+        Ros2ExportOptions { std_map: false, names: self.inner.export_names.clone(), renames: self.inner.export_renames.clone() }
+    }
+
+    /// juiz の型から作った .msg (と .srv) を型の一覧に足す。同じ ROS の型に別の juiz の型が来たらエラー (§7.8)
+    pub fn add_exported(&self, messages: &[juiz_idl::ros2::Ros2Message], service: Option<(&str, &str)>) -> Result<(), String> {
+        let mut library = self.inner.library.lock().unwrap_or_else(|e| e.into_inner());
+        let mut owners = self.inner.exported_types.lock().unwrap_or_else(|e| e.into_inner());
+        for m in messages.iter() {
+            match owners.get(&m.ros_type) {
+                Some(j) if j == &m.juiz_type => continue,
+                Some(j) => {
+                    return Err(format!(
+                        "'{}' and '{j}' are both '{}' in ROS 2. Map one of them in a type map",
+                        m.juiz_type, m.ros_type
+                    ))
+                }
+                None => {}
+            }
+            library.add_text(&m.ros_type, &m.text).map_err(|e| e.to_string())?;
+            self.inner.texts.lock().unwrap_or_else(|e| e.into_inner()).insert(m.ros_type.clone(), m.text.clone());
+            owners.insert(m.ros_type.clone(), m.juiz_type.clone());
+        }
+        if let Some((ros_type, text)) = service {
+            library.add_text(ros_type, text).map_err(|e| e.to_string())?;
+            self.inner.texts.lock().unwrap_or_else(|e| e.into_inner()).insert(ros_type.to_owned(), text.to_owned());
+        }
+        Ok(())
+    }
+
+    /// 型記述サービス (§7.7) で答える型に足す
+    pub fn serve_type(&self, m: &MessageType) {
+        self.inner.serve_type(m);
+    }
+
     pub fn publish(&self, topic: TopicInfo) -> Result<Option<Box<dyn TopicPublisher>>, BrokerError> {
         Ok(Inner::publish(&self.inner, topic).map(|p| Box::new(p) as Box<dyn TopicPublisher>))
     }

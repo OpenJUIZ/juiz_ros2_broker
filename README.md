@@ -7,7 +7,8 @@
 | 役目 | 中身 | この版 |
 |---|---|---|
 | juiz 同士の通り道(§4) | CRUD のフレームを DDS-RPC で運ぶ。ROS 2 の道具からは見えない | あり |
-| ROS 2 の Topic の層(§5〜§9) | juiz の Topic を ROS 2 の topic として出し、ROS 2 の topic を juiz の Topic として取り込む | あり(画像・汎用の型・型記述サービスはまだ) |
+| ROS 2 の Topic の層(§5〜§9) | juiz の Topic を ROS 2 の topic として出し、ROS 2 の topic を juiz の Topic として取り込む | あり |
+| ROS 2 の service の層(§17) | juiz の Process を ROS 2 の service として出し、ROS 2 の service を juiz の Process として呼ぶ | あり(action・parameter は無し) |
 
 ブローカーのプラグインの C ABI([docs/spec/broker-plugin-abi.md](https://github.com/OpenJUIZ/juiz/blob/main/docs/spec/broker-plugin-abi.md))で作ってあるので、読み込む juiz と違う rustc・違う版でビルドしたものでも使えます(ブローカーの ABI の版が同じなら)。
 
@@ -171,6 +172,26 @@ juiz -s http://robot1:8000 idl import-ros2 --from-system -t acme_msgs/msg/Foo -o
 - 取り込むと `header` は無くなります。`header` も要るとき、juiz に無い形式を受けるときは、対応表に `- ros: sensor_msgs/msg/Image` と `std_map: false` を書くと、レコード `ros2.sensor_msgs.msg.Image` で取り込みます。
 - `CompressedImage` と `PointCloud2` は今までどおりレコード(`data` は `bytes`)で運びます。開く・組み立てるのは Process で。
 - 画像を画像として渡すのは、それに対応した juiz(broker-plugin-abi.md §16.11)のときだけです。古い juiz では画像の Topic は出ず、取り込みはレコードになります。
+
+### ROS 2 の service と Process
+
+conf の `services` に書いた ROS 2 の service は juiz の Process になり、juiz の Process は ROS 2 の service として出せます(仕様 §17)。
+
+```yaml
+      export_services: listed            # 出す Process: listed(services に書いたものだけ、既定)/ typed / none
+      services:
+        - ros_name: /add_two_ints        # ROS 2 の service を Process add_two_ints にする
+          direction: from_ros
+          type: example_interfaces/srv/AddTwoInts
+          timeout_ms: 2000
+        - juiz: math/add                 # juiz の Process を ROS 2 の service にする
+          ros_name: /juiz/add
+          type: example_interfaces/srv/AddTwoInts   # 省くと Process の型から作る
+```
+
+- 取り込んだ Process の引数は Request のフィールド、戻り値は Response のレコード(`{"sum": 3}`)です。相手がいない・答えが来ないときは呼び出しのエラーになります。
+- `type` を省いて出すと、Process の型の名前からサービスの型を作ります(`move_to` → `juiz_srvs/srv/MoveTo`、Request は引数、Response は `result` 1 つ)。ROS 2 の側で使うには `juiz idl export-ros2 --services`(`--from-system` でも)で .srv を書き出して colcon でビルドしてください。
+- Process の呼び出しが失敗したときは応答を返しません(呼んだ側は待ち時間切れになります)。
 
 ROS 2 の標準メッセージのうち juiz_std に対応するもの(と std_msgs の基本型)の .msg は同梱しているので([ros2_msgs/](ros2_msgs/)、[NOTICE](NOTICE))、ROS 2 を入れていない機械でも出せます。ほかの ROS 2 の型を取り込むときは、ROS 2 の setup.bash を source した環境(`AMENT_PREFIX_PATH`)か、`msg_paths` に .msg を置いてください。
 
