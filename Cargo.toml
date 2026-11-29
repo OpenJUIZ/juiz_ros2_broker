@@ -28,7 +28,7 @@ plugin = []
 # C ABI のブローカーは juiz_sdk のグルーだけで作る。juiz_core には依存しない (broker-plugin-abi.md §2 の 4)。
 # juiz の rev はテストが使う juiz_core・juiz_broker_suite と同じにする (同じ juiz_sdk を 1 つだけ使うため)。
 # rev を変えるときは juiz-rev.txt も変える (CI はその rev の juiz をビルドしてテストの相手にする)
-juiz_sdk = { git = "https://github.com/OpenJUIZ/juiz", rev = "6215630d77a358da3238f2d342a3dbb34bbcc3ce" }
+juiz_sdk = { git = "https://github.com/OpenJUIZ/juiz", rev = "d971b81f4ca0cba0f421f6dd6a0612d4c43f6eaf" }
 serde_json = "1"
 # DDS (純 Rust、MIT OR Apache-2.0) と その ROS 2 層。2 つは同じ版にそろえる (rustorb-dds の workspace で一緒に出る)
 rustorb-dds = "0.4.0"
@@ -37,8 +37,8 @@ rustorb-dds-ros2 = "0.4.0"
 rustorb-typesupport = "0.6.0"
 # ROS 2 の Topic の層 (ros2-broker.md §5〜§9)。juiz の型 (Topic の schema、値の読み方) と、juiz の型 ↔ ROS 2 の型
 # (juiz_idl::ros2)。juiz_sdk と同じ rev の juiz から取る (juiz_idl::ros2::export_ros2 は #669 で足したもの)
-juiz_types = { git = "https://github.com/OpenJUIZ/juiz", rev = "6215630d77a358da3238f2d342a3dbb34bbcc3ce" }
-juiz_idl = { git = "https://github.com/OpenJUIZ/juiz", rev = "6215630d77a358da3238f2d342a3dbb34bbcc3ce" }
+juiz_types = { git = "https://github.com/OpenJUIZ/juiz", rev = "d971b81f4ca0cba0f421f6dd6a0612d4c43f6eaf" }
+juiz_idl = { git = "https://github.com/OpenJUIZ/juiz", rev = "d971b81f4ca0cba0f421f6dd6a0612d4c43f6eaf" }
 # ホストとの間の値は MessagePack (broker-plugin-abi.md §16.3)
 rmp-serde = "1"
 # 対応表 (ros2-broker.md §7.4) の YAML
@@ -49,10 +49,10 @@ gethostname = "0.5"
 
 [dev-dependencies]
 # テストだけ。プラグイン自身は juiz_core を使わない
-juiz_core = { git = "https://github.com/OpenJUIZ/juiz", rev = "6215630d77a358da3238f2d342a3dbb34bbcc3ce" }
+juiz_core = { git = "https://github.com/OpenJUIZ/juiz", rev = "d971b81f4ca0cba0f421f6dd6a0612d4c43f6eaf" }
 # どのブローカーでも成り立つ確認 (juiz の brokers/broker_suite、crates.io には無い)。
 # 例のプラグインと juiz コマンドの置き場所は環境変数 JUIZ_BROKER_SUITE_TARGET_DIR で渡す (scripts/test.sh)
-juiz_broker_suite = { git = "https://github.com/OpenJUIZ/juiz", rev = "6215630d77a358da3238f2d342a3dbb34bbcc3ce" }
+juiz_broker_suite = { git = "https://github.com/OpenJUIZ/juiz", rev = "d971b81f4ca0cba0f421f6dd6a0612d4c43f6eaf" }
 # HTTP で受けた要求を ros2 の副系へ転送するテスト (tests/broker/error_handling.rs)
 reqwest = { version = "0.12.8", default-features = false, features = ["blocking", "json", "rustls-tls-native-roots"] }
 

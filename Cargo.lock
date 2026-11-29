@@ -502,7 +502,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -578,7 +578,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -1200,7 +1200,7 @@ dependencies = [
 [[package]]
 name = "juiz_broker_suite"
 version = "0.0.0"
-source = "git+https://github.com/OpenJUIZ/juiz?rev=6215630d77a358da3238f2d342a3dbb34bbcc3ce#6215630d77a358da3238f2d342a3dbb34bbcc3ce"
+source = "git+https://github.com/OpenJUIZ/juiz?rev=d971b81f4ca0cba0f421f6dd6a0612d4c43f6eaf#d971b81f4ca0cba0f421f6dd6a0612d4c43f6eaf"
 dependencies = [
  "juiz_core",
  "juiz_sdk",
@@ -1211,7 +1211,7 @@ dependencies = [
 [[package]]
 name = "juiz_core"
 version = "0.4.0"
-source = "git+https://github.com/OpenJUIZ/juiz?rev=6215630d77a358da3238f2d342a3dbb34bbcc3ce#6215630d77a358da3238f2d342a3dbb34bbcc3ce"
+source = "git+https://github.com/OpenJUIZ/juiz?rev=d971b81f4ca0cba0f421f6dd6a0612d4c43f6eaf#d971b81f4ca0cba0f421f6dd6a0612d4c43f6eaf"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1244,7 +1244,7 @@ dependencies = [
 [[package]]
 name = "juiz_idl"
 version = "0.4.0"
-source = "git+https://github.com/OpenJUIZ/juiz?rev=6215630d77a358da3238f2d342a3dbb34bbcc3ce#6215630d77a358da3238f2d342a3dbb34bbcc3ce"
+source = "git+https://github.com/OpenJUIZ/juiz?rev=d971b81f4ca0cba0f421f6dd6a0612d4c43f6eaf#d971b81f4ca0cba0f421f6dd6a0612d4c43f6eaf"
 dependencies = [
  "base64 0.22.1",
  "clap",
@@ -1257,7 +1257,7 @@ dependencies = [
 [[package]]
 name = "juiz_macro"
 version = "0.4.0"
-source = "git+https://github.com/OpenJUIZ/juiz?rev=6215630d77a358da3238f2d342a3dbb34bbcc3ce#6215630d77a358da3238f2d342a3dbb34bbcc3ce"
+source = "git+https://github.com/OpenJUIZ/juiz?rev=d971b81f4ca0cba0f421f6dd6a0612d4c43f6eaf#d971b81f4ca0cba0f421f6dd6a0612d4c43f6eaf"
 dependencies = [
  "anyhow",
  "litrs",
@@ -1290,7 +1290,7 @@ dependencies = [
 [[package]]
 name = "juiz_sdk"
 version = "0.4.0"
-source = "git+https://github.com/OpenJUIZ/juiz?rev=6215630d77a358da3238f2d342a3dbb34bbcc3ce#6215630d77a358da3238f2d342a3dbb34bbcc3ce"
+source = "git+https://github.com/OpenJUIZ/juiz?rev=d971b81f4ca0cba0f421f6dd6a0612d4c43f6eaf#d971b81f4ca0cba0f421f6dd6a0612d4c43f6eaf"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1310,7 +1310,7 @@ dependencies = [
 [[package]]
 name = "juiz_std_types"
 version = "0.4.0"
-source = "git+https://github.com/OpenJUIZ/juiz?rev=6215630d77a358da3238f2d342a3dbb34bbcc3ce#6215630d77a358da3238f2d342a3dbb34bbcc3ce"
+source = "git+https://github.com/OpenJUIZ/juiz?rev=d971b81f4ca0cba0f421f6dd6a0612d4c43f6eaf#d971b81f4ca0cba0f421f6dd6a0612d4c43f6eaf"
 dependencies = [
  "juiz_idl",
  "juiz_sdk",
@@ -1319,7 +1319,7 @@ dependencies = [
 [[package]]
 name = "juiz_types"
 version = "0.4.0"
-source = "git+https://github.com/OpenJUIZ/juiz?rev=6215630d77a358da3238f2d342a3dbb34bbcc3ce#6215630d77a358da3238f2d342a3dbb34bbcc3ce"
+source = "git+https://github.com/OpenJUIZ/juiz?rev=d971b81f4ca0cba0f421f6dd6a0612d4c43f6eaf#d971b81f4ca0cba0f421f6dd6a0612d4c43f6eaf"
 dependencies = [
  "base64 0.22.1",
  "regex",
@@ -1332,7 +1332,7 @@ dependencies = [
 [[package]]
 name = "juiz_webui"
 version = "0.4.0"
-source = "git+https://github.com/OpenJUIZ/juiz?rev=6215630d77a358da3238f2d342a3dbb34bbcc3ce#6215630d77a358da3238f2d342a3dbb34bbcc3ce"
+source = "git+https://github.com/OpenJUIZ/juiz?rev=d971b81f4ca0cba0f421f6dd6a0612d4c43f6eaf#d971b81f4ca0cba0f421f6dd6a0612d4c43f6eaf"
 dependencies = [
  "rust-embed",
 ]
@@ -1786,7 +1786,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -2934,7 +2934,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
