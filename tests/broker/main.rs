@@ -22,4 +22,5 @@ mod container_model;
 mod datatype;
 mod error_handling;
 mod namespace;
+mod ros_topic;
 mod transformations;

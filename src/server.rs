@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use juiz_sdk::broker_cabi::{BrokerError, ServerHandle, ServerHost};
+use juiz_sdk::broker_cabi::{
+    BrokerError, ServerHandle, ServerHost, TopicDecl, TopicInfo, TopicPublisher, TopicSink, TopicSubscriber,
+};
 use juiz_sdk::log;
 use rustorb_dds::rpc::{Replier, Request, RpcConfig};
 use serde_json::Value;
@@ -16,6 +18,7 @@ use serde_json::Value;
 use crate::frame::Frame;
 use crate::name::BrokerName;
 use crate::participant::{self, SharedParticipant};
+use crate::topics::TopicLayer;
 use crate::crud_topics;
 
 /// 受け取り用のスレッドが、止める知らせを確かめる間隔
@@ -23,8 +26,10 @@ const RECV_POLL: Duration = Duration::from_millis(200);
 
 type CrudReplier = Replier<Frame, Frame>;
 
-/// 待ち受け中のサーバー。フィールドは書いた順に落ちるので、Replier を participant より先に置く
+/// 待ち受け中のサーバー。フィールドは書いた順に落ちるので、Topic の層と Replier を participant より先に置く
 pub struct Server {
+    /// ROS 2 の Topic の層 (§5〜§9)
+    topics: TopicLayer,
     stop: Arc<AtomicBool>,
     recv: Option<JoinHandle<()>>,
     /// 処理中の要求のスレッド
@@ -51,6 +56,8 @@ pub(crate) fn start(manifest: &Value, host: ServerHost) -> Result<(Server, Strin
     log::info!("juiz_ros2_broker: start(manifest='{manifest}')");
     let name = server_name(manifest)?;
     let participant = participant::get(name.domain_id)?;
+    // conf の ros2: を先に読む (読めなければ起動しない、§10)
+    let topics = TopicLayer::start(manifest, &name.instance, participant.clone())?;
     let (request_topic, reply_topic) = crud_topics(&name.instance);
     let replier = {
         let dp = participant.participant();
@@ -112,7 +119,7 @@ pub(crate) fn start(manifest: &Value, host: ServerHost) -> Result<(Server, Strin
             })?
     };
     let actual = name.to_string();
-    Ok((Server { stop, recv: Some(recv), requests, _replier: replier, participant, name }, actual))
+    Ok((Server { topics, stop, recv: Some(recv), requests, _replier: replier, participant, name }, actual))
 }
 
 /// 同じドメインに同じ instance のサーバーがいたら警告を 1 回出す (§4.2)。出したら true
@@ -147,6 +154,20 @@ fn serve_request(request: Request<Frame>, host: ServerHost, replier: &CrudReplie
 }
 
 impl ServerHandle for Server {
+    const TOPICS: bool = true;
+
+    fn topic_imports(&self) -> Result<Vec<TopicDecl>, BrokerError> {
+        Ok(self.topics.imports())
+    }
+
+    fn topic_publish(&self, topic: TopicInfo) -> Result<Option<Box<dyn TopicPublisher>>, BrokerError> {
+        self.topics.publish(topic)
+    }
+
+    fn topic_subscribe(&self, topic: TopicInfo, sink: TopicSink) -> Result<Option<Box<dyn TopicSubscriber>>, BrokerError> {
+        self.topics.subscribe(topic, sink)
+    }
+
     fn stop(mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(t) = self.recv.take() {
