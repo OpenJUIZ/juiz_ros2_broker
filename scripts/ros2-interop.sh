@@ -129,10 +129,14 @@ pub_generic() { # dir
 same_type_hash() { # topic dir
   local topic=$1 dir=$2
   # 読み手 (ROS 2 でビルドした型) を立てて、書き手 (juiz) と読み手の型ハッシュを比べる
-  timeout 20 ros2 topic echo "$topic" acme_robot_msgs/msg/Status >/dev/null 2>&1 &
-  local echo_pid=$!
-  sleep 5
-  ros2 topic info -v --no-daemon "$topic" >"$dir/info_status.log" 2>&1
+  # 読み手が見えるまでの時間は rmw と機械で違う (Fast DDS では 5 秒で見えないことがある) ので、決め打ちで待たずに見えるまで聞き直す
+  timeout 60 ros2 topic echo "$topic" acme_robot_msgs/msg/Status >/dev/null 2>&1 &
+  local echo_pid=$! i
+  for ((i = 0; i < 25; i++)); do
+    sleep 2
+    ros2 topic info -v --no-daemon "$topic" >"$dir/info_status.log" 2>&1
+    grep -q 'Endpoint type: SUBSCRIPTION' "$dir/info_status.log" && break
+  done
   kill "$echo_pid" 2>/dev/null
   wait "$echo_pid" 2>/dev/null
   cat "$dir/info_status.log"
