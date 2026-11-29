@@ -28,7 +28,7 @@ plugin = []
 # C ABI のブローカーは juiz_sdk のグルーだけで作る。juiz_core には依存しない (broker-plugin-abi.md §2 の 4)。
 # juiz の rev はテストが使う juiz_core・juiz_broker_suite と同じにする (同じ juiz_sdk を 1 つだけ使うため)。
 # rev を変えるときは juiz-rev.txt も変える (CI はその rev の juiz をビルドしてテストの相手にする)
-juiz_sdk = { git = "https://github.com/OpenJUIZ/juiz", rev = "bb90e347361701ce5744330cd15967dd6dcbf619" }
+juiz_sdk = { git = "https://github.com/OpenJUIZ/juiz", rev = "0a635adadd4d5f9edc8c7b7a4655af0dd19966b1" }
 serde_json = "1"
 # DDS (純 Rust、MIT OR Apache-2.0)。ROS 2 層 (rustorb-dds-ros2) は crates.io にまだ無いので、両方を同じ rev の
 # git の依存にする (rustorb/rustorb-dds#133 のマージ後)。crates.io に出たら版の指定に替える (ros2-broker.md §11)
@@ -41,10 +41,10 @@ gethostname = "0.5"
 
 [dev-dependencies]
 # テストだけ。プラグイン自身は juiz_core を使わない
-juiz_core = { git = "https://github.com/OpenJUIZ/juiz", rev = "bb90e347361701ce5744330cd15967dd6dcbf619" }
+juiz_core = { git = "https://github.com/OpenJUIZ/juiz", rev = "0a635adadd4d5f9edc8c7b7a4655af0dd19966b1" }
 # どのブローカーでも成り立つ確認 (juiz の brokers/broker_suite、crates.io には無い)。
 # 例のプラグインと juiz コマンドの置き場所は環境変数 JUIZ_BROKER_SUITE_TARGET_DIR で渡す (scripts/test.sh)
-juiz_broker_suite = { git = "https://github.com/OpenJUIZ/juiz", rev = "bb90e347361701ce5744330cd15967dd6dcbf619" }
+juiz_broker_suite = { git = "https://github.com/OpenJUIZ/juiz", rev = "0a635adadd4d5f9edc8c7b7a4655af0dd19966b1" }
 # HTTP で受けた要求を ros2 の副系へ転送するテスト (tests/broker/error_handling.rs)
 reqwest = { version = "0.12.8", default-features = false, features = ["blocking", "json", "rustls-tls-native-roots"] }
 
