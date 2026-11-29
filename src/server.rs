@@ -9,7 +9,8 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use juiz_sdk::broker_cabi::{
-    BrokerError, ServerHandle, ServerHost, TopicDecl, TopicInfo, TopicPublisher, TopicSink, TopicSubscriber,
+    BrokerError, ProcessInfo, ServerHandle, ServerHost, ServiceClient, ServiceDecl, ServiceExport, ServiceHandler,
+    TopicDecl, TopicInfo, TopicPublisher, TopicSink, TopicSubscriber,
 };
 use juiz_sdk::log;
 use rustorb_dds::rpc::{Replier, Request, RpcConfig};
@@ -19,6 +20,7 @@ use crate::frame::Frame;
 use crate::name::BrokerName;
 use crate::participant::{self, SharedParticipant};
 use crate::schema_service::{self, SchemaService};
+use crate::services::ServiceLayer;
 use crate::topics::TopicLayer;
 use crate::crud_topics;
 
@@ -35,6 +37,8 @@ pub struct Server {
     _type_description: Option<crate::type_description::Provider>,
     /// 型の名前から schema を引くサービス (§8.3)。Topic の層より先に落とす
     _schema: Option<SchemaService>,
+    /// ROS 2 の service の層 (§17)。Topic の層より先に落とす
+    services: ServiceLayer,
     /// ROS 2 の Topic の層 (§5〜§9)
     topics: Arc<TopicLayer>,
     stop: Arc<AtomicBool>,
@@ -88,6 +92,12 @@ pub(crate) fn start(manifest: &Value, host: ServerHost) -> Result<(Server, Strin
         None
     };
     let resolver = topics.start_resolver(host)?;
+    let services = ServiceLayer::start(
+        topics.clone(),
+        participant.clone(),
+        crate::millis(manifest, "timeout_ms", crate::DEFAULT_TIMEOUT)?,
+        crate::millis(manifest, "connect_timeout_ms", crate::DEFAULT_CONNECT_TIMEOUT)?,
+    );
     let (request_topic, reply_topic) = crud_topics(&name.instance);
     let replier = {
         let dp = participant.participant();
@@ -149,7 +159,7 @@ pub(crate) fn start(manifest: &Value, host: ServerHost) -> Result<(Server, Strin
             })?
     };
     let actual = name.to_string();
-    Ok((Server { _resolver: resolver, _type_description: type_description, _schema: schema, topics, stop, recv: Some(recv), requests, _replier: replier, participant, name }, actual))
+    Ok((Server { _resolver: resolver, _type_description: type_description, _schema: schema, services, topics, stop, recv: Some(recv), requests, _replier: replier, participant, name }, actual))
 }
 
 /// 同じドメインに同じ instance のサーバーがいたら警告を 1 回出す (§4.2)。出したら true
@@ -198,6 +208,21 @@ impl ServerHandle for Server {
 
     fn topic_subscribe(&self, topic: TopicInfo, sink: TopicSink) -> Result<Option<Box<dyn TopicSubscriber>>, BrokerError> {
         self.topics.subscribe(topic, sink)
+    }
+
+    // ROS 2 の service と Process (§17)
+    const SERVICES: bool = true;
+
+    fn service_imports(&self) -> Result<Vec<ServiceDecl>, BrokerError> {
+        Ok(self.services.imports())
+    }
+
+    fn service_open(&self, service: ServiceDecl) -> Result<Option<Box<dyn ServiceClient>>, BrokerError> {
+        self.services.open(service)
+    }
+
+    fn service_export(&self, process: ProcessInfo, handler: ServiceHandler) -> Result<Option<Box<dyn ServiceExport>>, BrokerError> {
+        self.services.export(process, handler)
     }
 
     fn stop(mut self) {

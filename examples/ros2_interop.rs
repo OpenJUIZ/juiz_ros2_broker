@@ -15,6 +15,12 @@
 //! `/ros_status` (acme_robot_msgs/msg/Status)、`/ros_generic` (juiz_msgs/msg/Value)、`/ros_probe` (型を書かない。
 //! 書き手のノードの型記述サービスから取る、§7.7)。届いた値を `RECV <topic> <JSON>` の行で標準出力に書く。
 //!
+//! service (ros2-broker.md §17): Process `scale0` (型 scale_wheel、acme.robot.Wheel を k 倍) を Process の型から
+//! 作る型 `juiz_srvs/srv/ScaleWheel` で `/juiz/scale_wheel` に、Process `add0` (long a + long b) を
+//! `example_interfaces/srv/AddTwoInts` で `/juiz/add_two_ints` に出す。ROS 2 の `/add_two_ints`
+//! (demo_nodes_cpp の add_two_ints_server) を Process `add_two_ints` として取り込み、1 秒ごとに a=2, b=3 で呼んで
+//! `CALL add_two_ints <JSON>` の行を書く。
+//!
 //! ```sh
 //! # DDS の TypeObject (XTypes の TypeLookup) で topic の型が取れるかを見る (ros2-broker.md §7.7 の調べ)
 //! cargo run --example ros2_interop -- probe-types /chatter /ros_probe
@@ -49,6 +55,9 @@ record Status {
     Mode mode = "IDLE";
     juiz_std.geometry.Twist twist = {"linear": {"x": 0.0, "y": 0.0, "z": 0.0}, "angular": {"x": 0.0, "y": 0.0, "z": 0.0}};
 }
+
+/** Wheel の速さを k 倍する (ROS 2 の service juiz_srvs/srv/ScaleWheel として出す、ros2-broker.md 17.4) */
+process Wheel scale_wheel(Wheel wheel, double k = 1.0);
 "#;
 
 fn acme_status() -> DataType {
@@ -65,7 +74,17 @@ fn twist() -> DataType {
     model.get_type("juiz_std.geometry.Twist").unwrap().clone()
 }
 
-/// acme_robot_msgs のパッケージを `juiz idl export-ros2` と同じ道 (juiz_idl::cli) で書く (ros2-broker.md §7.9)
+fn acme_wheel() -> DataType {
+    let dir = std::env::temp_dir().join(format!("juiz_ros2_interop_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("acme.jidl");
+    std::fs::write(&p, ACME).unwrap();
+    let model = juiz_idl::load_files(&[p]).expect("acme.jidl");
+    model.get_type("acme.robot.Wheel").unwrap().clone()
+}
+
+/// acme_robot_msgs のパッケージと、Process の型 scale_wheel の service の型のパッケージ juiz_srvs を
+/// `juiz idl export-ros2 --services` と同じ道 (juiz_idl::cli) で書く (ros2-broker.md §7.9・§17.4)
 fn write_msgs(dir: &Path) {
     let src = std::env::temp_dir().join(format!("juiz_ros2_interop_{}", std::process::id()));
     std::fs::create_dir_all(&src).unwrap();
@@ -83,6 +102,7 @@ fn write_msgs(dir: &Path) {
         jidl.as_os_str(),
         "-t".as_ref(),
         "acme.robot.Status".as_ref(),
+        "--services".as_ref(),
         "--license".as_ref(),
         "MIT OR Apache-2.0".as_ref(),
         "-o".as_ref(),
@@ -126,6 +146,18 @@ fn make_untyped(a: CapsuleMap) -> JuizResult<Capsule> {
     Ok(jvalue!({"n": n, "tags": ["juiz", "generic"]}).into())
 }
 
+fn scale_wheel(a: CapsuleMap) -> JuizResult<Capsule> {
+    let speed = a.get("wheel")?.lock_as_value(|v| v["speed"].as_f64().unwrap_or(0.0))?;
+    let k = a.get("k")?.lock_as_value(|v| v.as_f64().unwrap_or(1.0))?;
+    Ok(jvalue!({"speed": speed * k}).into())
+}
+
+fn add(a: CapsuleMap) -> JuizResult<Capsule> {
+    let x = a.get("a")?.lock_as_value(|v| v.as_i64().unwrap_or(0))?;
+    let y = a.get("b")?.lock_as_value(|v| v.as_i64().unwrap_or(0))?;
+    Ok(jvalue!(x + y).into())
+}
+
 fn say(a: CapsuleMap) -> JuizResult<Capsule> {
     let n = a.get("n")?.lock_as_value(|v| v.as_i64().unwrap_or(0))?;
     Ok(jvalue!(format!("juiz says {n}")).into())
@@ -164,6 +196,13 @@ fn run(msg_dir: PathBuf) -> JuizResult<()> {
                     { "ros_name": "/ros_generic", "direction": "from_ros", "type": "juiz_msgs/msg/Value" },
                     // 型を書かない: 書き手のノードの型記述サービスから取る (§7.7)
                     { "ros_name": "/ros_probe", "direction": "from_ros" }
+                ],
+                // service と Process (§17)
+                "services": [
+                    { "juiz": "scale0", "ros_name": "/juiz/scale_wheel" },
+                    { "juiz": "add0", "ros_name": "/juiz/add_two_ints", "type": "example_interfaces/srv/AddTwoInts" },
+                    { "ros_name": "/add_two_ints", "direction": "from_ros", "type": "example_interfaces/srv/AddTwoInts",
+                      "timeout_ms": 2000 }
                 ]
             }
         } ]
@@ -171,6 +210,9 @@ fn run(msg_dir: PathBuf) -> JuizResult<()> {
     .setup()?
     .run_and_do(|system| {
         let status = TypeSchema::from_data_type(&acme_status()).unwrap();
+        let wheel = TypeSchema::from_data_type(&acme_wheel()).unwrap();
+        let long = TypeSchema::from_data_type(&DataType::Long).unwrap();
+        let double = TypeSchema::from_data_type(&DataType::Double).unwrap();
         let factories: Vec<(ProcessManifest, fn(CapsuleMap) -> JuizResult<Capsule>)> = vec![
             (
                 ProcessManifest::new("say").use_memo(false).add_int_arg("n", "", 0)
@@ -189,6 +231,22 @@ fn run(msg_dir: PathBuf) -> JuizResult<()> {
             (ProcessManifest::new("recv_generic").use_memo(false).add_object_arg("msg", "", jvalue!({})), recv_generic),
             (ProcessManifest::new("recv_probe").use_memo(false).add_object_arg("msg", "", jvalue!({})), recv_probe),
             (ProcessManifest::new("untyped").use_memo(false).add_int_arg("n", "", 0), make_untyped),
+            (
+                ProcessManifest::new("scale_wheel")
+                    .use_memo(false)
+                    .add_typed_arg("wheel", "", wheel.clone(), jvalue!({"speed": 0.0}))?
+                    .add_typed_arg("k", "", double, jvalue!(1.0))?
+                    .set_output_schema(Some(wheel))?,
+                scale_wheel,
+            ),
+            (
+                ProcessManifest::new("add")
+                    .use_memo(false)
+                    .add_typed_arg("a", "", long.clone(), jvalue!(0))?
+                    .add_typed_arg("b", "", long.clone(), jvalue!(0))?
+                    .set_output_schema(Some(long))?,
+                add,
+            ),
         ];
         let mut publishers = Vec::new();
         {
@@ -203,6 +261,9 @@ fn run(msg_dir: PathBuf) -> JuizResult<()> {
                 cb.worker_mut().process_publish_topic(p.clone(), TopicManifest::new(topic))?;
                 publishers.push(p);
             }
+            // ROS 2 の service として出す (§17.3)
+            cb.worker_mut().create_process_ref(&ProcessManifest::new("scale_wheel").name("scale0").use_memo(false))?;
+            cb.worker_mut().create_process_ref(&ProcessManifest::new("add").name("add0").use_memo(false))?;
             for (t, topic) in [
                 ("recv_chatter", "ros_chatter"),
                 ("recv_twist", "ros_twist"),
@@ -217,14 +278,43 @@ fn run(msg_dir: PathBuf) -> JuizResult<()> {
         }
         println!("READY");
         let _ = std::io::stdout().flush();
-        for n in 0i64.. {
-            for p in publishers.iter() {
-                p.lock_mut()?.p_apply("n", jvalue!(n).into())?;
-                p.lock()?.execute()?;
+        // 取り込んだ ROS 2 の service (§17.2) を 1 秒ごとに呼ぶ。相手を待つあいだ Topic を止めないよう別のスレッドで
+        // .srv (example_interfaces) が見つからなければ Process はできない (ブローカーの warn のログ)
+        let caller = {
+            let cb = system.core_broker().lock()?;
+            match cb.process_list(false, None)?.into_iter().find(|id| id.name == "add_two_ints") {
+                Some(id) => Some(cb.worker().store().processes.get(&id.to_string())?.clone()),
+                None => {
+                    println!("CALL add_two_ints is not made from the ROS 2 service");
+                    None
+                }
             }
-            std::thread::sleep(Duration::from_millis(200));
-        }
-        Ok(())
+        };
+        std::thread::scope(|s| -> JuizResult<()> {
+            let caller = caller.as_ref();
+            s.spawn(move || while let Some(caller) = caller {
+                let r = jvalue!({"a": 2, "b": 3})
+                    .try_into()
+                    .and_then(|args: CapsuleMap| caller.lock()?.call(args))
+                    .and_then(|c| c.lock_as_value(|v| v.clone()));
+                let mut out = std::io::stdout().lock();
+                let _ = match r {
+                    Ok(v) => writeln!(out, "CALL add_two_ints {v}"),
+                    Err(e) => writeln!(out, "CALL add_two_ints failed: {e}"),
+                };
+                let _ = out.flush();
+                drop(out);
+                std::thread::sleep(Duration::from_secs(1));
+            });
+            for n in 0i64.. {
+                for p in publishers.iter() {
+                    p.lock_mut()?.p_apply("n", jvalue!(n).into())?;
+                    p.lock()?.execute()?;
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            Ok(())
+        })
     })
 }
 

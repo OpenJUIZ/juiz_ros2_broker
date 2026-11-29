@@ -56,6 +56,28 @@ pub struct TopicEntry {
     pub frame_id: String,
 }
 
+/// `services[].direction` (§17.1)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServiceDirection {
+    ToRos,
+    FromRos,
+    None,
+}
+
+/// `services` の項目 1 つ (§17.1)
+#[derive(Clone, Debug, PartialEq)]
+pub struct ServiceEntry {
+    /// juiz の Process の名前 (取り込むときは作る Process の名前、出すときは Process の完全な名前)
+    pub juiz: String,
+    pub direction: ServiceDirection,
+    /// ROS 名 (頭に `/` を付けたもの)。取り込むときは必須
+    pub ros_name: Option<String>,
+    /// ROS の型 (`pkg/srv/Name`)。取り込むときは必須。出すときに省けば Process の型から作る (§17.4)
+    pub ros_type: Option<String>,
+    /// 応答の待ち時間 (取り込むときだけ)。無ければブローカーの timeout_ms
+    pub timeout: Option<std::time::Duration>,
+}
+
 /// `ros2:` の全体
 #[derive(Clone, Debug)]
 pub struct Ros2Conf {
@@ -73,9 +95,14 @@ pub struct Ros2Conf {
     pub type_maps: Vec<PathBuf>,
     pub qos: QosProfile,
     pub topics: Vec<TopicEntry>,
+    /// 出す Process の決まり方 (§17.3、既定 listed)
+    pub export_services: Export,
+    pub services: Vec<ServiceEntry>,
 }
 
-const KEYS: [&str; 11] = [
+const KEYS: [&str; 13] = [
+    "export_services",
+    "services",
     "export",
     "ros_namespace",
     "node_name",
@@ -89,6 +116,7 @@ const KEYS: [&str; 11] = [
     "topics",
 ];
 const TOPIC_KEYS: [&str; 6] = ["juiz", "direction", "ros_name", "type", "qos", "frame_id"];
+const SERVICE_KEYS: [&str; 5] = ["juiz", "direction", "ros_name", "type", "timeout_ms"];
 const QOS_KEYS: [&str; 5] = ["profile", "reliability", "durability", "history", "depth"];
 
 fn err(message: impl Into<String>) -> BrokerError {
@@ -240,7 +268,36 @@ impl Ros2Conf {
                 }
             }
         }
+        let export_services = match get_str(obj, "export_services", "ros2")? {
+            Some("typed") => Export::Typed,
+            None | Some("listed") => Export::Listed,
+            Some("none") => Export::None,
+            Some(v) => return Err(err(format!("ros2.export_services must be typed, listed or none ({v})"))),
+        };
+        let services = match obj.get("services") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(a)) => a
+                .iter()
+                .enumerate()
+                .map(|(i, t)| service_entry(t, &format!("ros2.services[{i}]")))
+                .collect::<Result<Vec<_>, _>>()?,
+            Some(v) => return Err(err(format!("ros2.services must be a list ({v})"))),
+        };
+        let mut juiz_names = HashSet::new();
+        let mut ros_names = HashSet::new();
+        for t in services.iter() {
+            if !juiz_names.insert(t.juiz.clone()) {
+                return Err(err(format!("the juiz process '{}' is written twice in ros2.services", t.juiz)));
+            }
+            if let Some(r) = &t.ros_name {
+                if !ros_names.insert(r.clone()) {
+                    return Err(err(format!("the ROS 2 service '{r}' is written twice in ros2.services")));
+                }
+            }
+        }
         Ok(Ros2Conf {
+            export_services,
+            services,
             export,
             ros_namespace,
             node_name,
@@ -273,6 +330,50 @@ impl Ros2Conf {
             None => Ok(self.qos),
         }
     }
+}
+
+fn service_entry(t: &Value, at: &str) -> Result<ServiceEntry, BrokerError> {
+    let Value::Object(obj) = t else {
+        return Err(err(format!("{at} must be a map ({t})")));
+    };
+    warn_unknown(obj, &SERVICE_KEYS, at);
+    let direction = match get_str(obj, "direction", at)? {
+        None | Some("to_ros") => ServiceDirection::ToRos,
+        Some("from_ros") => ServiceDirection::FromRos,
+        Some("none") => ServiceDirection::None,
+        Some(v) => return Err(err(format!("{at}.direction must be to_ros, from_ros or none ({v})"))),
+    };
+    let ros_name = get_str(obj, "ros_name", at)?.map(absolute_ros_name);
+    if let Some(r) = &ros_name {
+        rustorb_dds_ros2::names::validate_full_topic_name(r).map_err(|e| err(format!("{at}.ros_name '{r}': {e}")))?;
+    }
+    let ros_type = get_str(obj, "type", at)?.map(str::to_owned);
+    if let Some(t) = &ros_type {
+        let n = rustorb_dds_ros2::names::TypeName::parse(t).map_err(|e| err(format!("{at}.type '{t}': {e}")))?;
+        if n.kind.as_str() != "srv" {
+            return Err(err(format!("{at}.type '{t}' is not a service type (<package>/srv/<Name>)")));
+        }
+    }
+    let juiz = match get_str(obj, "juiz", at)? {
+        Some(j) if !j.is_empty() => j.to_owned(),
+        _ => match (&ros_name, direction) {
+            (Some(r), ServiceDirection::FromRos) => r.trim_start_matches('/').to_owned(),
+            _ => return Err(err(format!("{at} needs juiz"))),
+        },
+    };
+    if direction == ServiceDirection::FromRos {
+        if ros_name.is_none() {
+            return Err(err(format!("{at}: ros_name is needed to call a ROS 2 service")));
+        }
+        if ros_type.is_none() {
+            return Err(err(format!("{at}: type (<package>/srv/<Name>) is needed to call a ROS 2 service")));
+        }
+    }
+    let timeout = match obj.get("timeout_ms") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(crate::millis(&Value::Object(obj.clone()), "timeout_ms", crate::DEFAULT_TIMEOUT).map_err(|e| err(format!("{at}: {}", e.message())))?),
+    };
+    Ok(ServiceEntry { juiz, direction, ros_name, ros_type, timeout })
 }
 
 fn topic_entry(t: &Value, at: &str, qos: &QosProfile) -> Result<TopicEntry, BrokerError> {
@@ -380,5 +481,30 @@ mod tests {
         assert!(e(json!({"qos": {"depth": 0}})).contains("depth"));
         assert!(e(json!({"topics": [{"juiz": "a", "ros_name": "/bad name"}]})).contains("ros_name"));
         assert!(e(json!({"node_name": "bad name"})).contains("node_name"));
+    }
+
+    #[test]
+    fn services() {
+        let c = Ros2Conf::from_manifest(&json!({"ros2": {"services": [
+            {"ros_name": "add_two_ints", "direction": "from_ros", "type": "example_interfaces/srv/AddTwoInts", "timeout_ms": 500},
+            {"juiz": "math/add", "ros_name": "/juiz/add"},
+            {"juiz": "secret", "direction": "none"}
+        ]}}))
+        .unwrap();
+        assert_eq!(c.export_services, Export::Listed);
+        assert_eq!(c.services[0].juiz, "add_two_ints");
+        assert_eq!(c.services[0].ros_name.as_deref(), Some("/add_two_ints"));
+        assert_eq!(c.services[0].timeout, Some(std::time::Duration::from_millis(500)));
+        assert_eq!(c.services[1].direction, ServiceDirection::ToRos);
+        assert_eq!(c.services[1].ros_type, None);
+        assert_eq!(c.services[2].direction, ServiceDirection::None);
+        let e = |r: Value| Ros2Conf::from_manifest(&json!({ "ros2": r })).unwrap_err().to_string();
+        assert!(e(json!({"export_services": "all"})).contains("export_services"));
+        assert!(e(json!({"services": [{"ros_name": "/a", "direction": "from_ros"}]})).contains("type"));
+        assert!(e(json!({"services": [{"juiz": "a", "direction": "from_ros", "type": "a/srv/B"}]})).contains("ros_name"));
+        assert!(e(json!({"services": [{"juiz": "a", "type": "a/msg/B"}]})).contains("service type"));
+        assert!(e(json!({"services": [{"juiz": "a", "direction": "both"}]})).contains("direction"));
+        assert!(e(json!({"services": [{"juiz": "a"}, {"juiz": "a"}]})).contains("twice"));
+        assert!(e(json!({"services": [{"ros_name": "/a"}]})).contains("needs juiz"));
     }
 }

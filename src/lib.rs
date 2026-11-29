@@ -31,6 +31,7 @@ mod name;
 mod participant;
 pub mod schema_service;
 mod server;
+mod services;
 mod std_msgs;
 mod topics;
 pub mod type_description;

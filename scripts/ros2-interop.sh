@@ -21,6 +21,10 @@
 #   (scripts/ros2-probe-talker.py) が /ros_probe に書き、conf に type を書かずに取り込む。ブローカーのノードの
 #   /juiz_interop/get_type_description に ros2 service call で /status の型を聞く。
 #   DDS の TypeObject (XTypes の TypeLookup) で rclpy・rclcpp の topic の型が取れるかを調べて INFO の行に書く
+# - service と Process (§17): juiz の Process を出し、ros2 service call で /juiz/scale_wheel (Process の型から作った
+#   juiz_srvs/srv/ScaleWheel。juiz idl export-ros2 --services で書いて colcon でビルドしたもの) と
+#   /juiz/add_two_ints (example_interfaces/srv/AddTwoInts) を呼ぶ。demo_nodes_cpp の add_two_ints_client から
+#   /juiz/add_two_ints を呼ぶ。demo_nodes_cpp の add_two_ints_server の /add_two_ints を juiz が取り込んで呼ぶ
 #
 # 環境変数:
 #   BIN      examples/ros2_interop の実行ファイル (既定 target/debug/examples/ros2_interop)
@@ -58,8 +62,9 @@ mkdir -p "$OUT/ws/src"
   done
 } | tee "$OUT/versions.txt"
 
-# 独自型のパッケージを juiz idl export-ros2 と同じ道で書き出し、juiz_msgs (汎用の型と読み取りライブラリ) と一緒にビルドする
-log "writing acme_robot_msgs, building it and juiz_msgs"
+# 独自型のパッケージ (と Process の型の service の型 juiz_srvs) を juiz idl export-ros2 --services と同じ道で書き出し、
+# juiz_msgs (汎用の型と読み取りライブラリ) と一緒にビルドする
+log "writing acme_robot_msgs and juiz_srvs, building them and juiz_msgs"
 "$BIN" write-msgs "$OUT/ws/src" || exit 1
 cp -r "$ROOT/ros2/juiz_msgs" "$OUT/ws/src/"
 (cd "$OUT/ws" && colcon build --event-handlers console_direct+ >"$OUT/colcon.log" 2>&1) || { cat "$OUT/colcon.log"; exit 1; }
@@ -236,6 +241,30 @@ broker_type_description() { # dir
     && grep -q "encoding='msg'" "$dir/get_type_description.log"
 }
 
+# ros2 service call で呼び、答えに文字列があるか
+service_call() { # service type value file text
+  local service=$1 type=$2 value=$3 file=$4 text=$5 i
+  # service が見えるまで聞き直す (ros2 service call は見えるまで待つが、待ち時間を区切る)
+  for ((i = 0; i < 3; i++)); do
+    timeout "$TIMEOUT" ros2 service call "$service" "$type" "$value" >"$file" 2>&1
+    grep -qF -- "$text" "$file" && { cat "$file"; return 0; }
+  done
+  echo "--- $file (no '$text')"
+  cat "$file"
+  return 1
+}
+
+# demo_nodes_cpp の add_two_ints_server の service を juiz が取り込んで呼ぶ (juiz のアプリが 1 秒ごとに a=2, b=3 で呼ぶ)
+import_add_two_ints() { # dir
+  local dir=$1
+  timeout 60 ros2 run demo_nodes_cpp add_two_ints_server >"$dir/add_two_ints_server.log" 2>&1 &
+  local server=$! ok=0
+  wait_for "$dir/juiz.log" 'CALL add_two_ints {"sum":5}' || ok=1
+  kill "$server" 2>/dev/null
+  wait "$server" 2>/dev/null
+  return $ok
+}
+
 same_type_hash() { # topic dir
   local topic=$1 dir=$2
   # 読み手 (ROS 2 でビルドした型) を立てて、書き手 (juiz) と読み手の型ハッシュを比べる
@@ -306,6 +335,17 @@ for rmw in "${RMW_LIST[@]}"; do
   check "$rmw: demo talker -> /ros_chatter" bash -c \
     "timeout 10 ros2 run demo_nodes_cpp talker --ros-args -r chatter:=ros_chatter >'$dir/talker.log' 2>&1; grep -q 'RECV ros_chatter {\"data\":\"Hello World: ' '$dir/juiz.log'"
   check "$rmw: rclpy probe_msgs/msg/Probe -> /ros_probe (type description service)" probe_type_description "$dir"
+
+  check "$rmw: ros2 service list" bash -c \
+    "sleep 1; ros2 service list --no-daemon | tee '$dir/services.log' | grep -qx /juiz/scale_wheel && grep -qx /juiz/add_two_ints '$dir/services.log'"
+  check "$rmw: ros2 service call /juiz/scale_wheel (own service type)" service_call /juiz/scale_wheel juiz_srvs/srv/ScaleWheel \
+    "{wheel: {speed: 1.5}, k: 2.0}" "$dir/call_scale_wheel.log" "speed=3.0"
+  check "$rmw: ros2 service call /juiz/add_two_ints" service_call /juiz/add_two_ints example_interfaces/srv/AddTwoInts \
+    "{a: 40, b: 2}" "$dir/call_add_two_ints.log" "sum=42"
+  check "$rmw: demo add_two_ints_client -> /juiz/add_two_ints" bash -c \
+    "timeout $TIMEOUT ros2 run demo_nodes_cpp add_two_ints_client --ros-args -r add_two_ints:=/juiz/add_two_ints >'$dir/add_two_ints_client.log' 2>&1; \
+     cat '$dir/add_two_ints_client.log'; grep -q 'Result of add_two_ints: 5' '$dir/add_two_ints_client.log'"
+  check "$rmw: demo add_two_ints_server <- juiz" import_add_two_ints "$dir"
   probe_typeobject_rclpy "$dir"
   probe_typeobject_rclcpp "$dir"
   for f in "$dir/typeobject_rclpy.log" "$dir/typeobject_rclcpp.log"; do
