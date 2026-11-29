@@ -24,4 +24,5 @@ mod error_handling;
 mod namespace;
 mod ros_generic;
 mod ros_topic;
+mod ros_type_description;
 mod transformations;

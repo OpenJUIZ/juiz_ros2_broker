@@ -29,6 +29,10 @@ type CrudReplier = Replier<Frame, Frame>;
 
 /// 待ち受け中のサーバー。フィールドは書いた順に落ちるので、Topic の層と Replier を participant より先に置く
 pub struct Server {
+    /// 型記述サービスを待つ取り込みを見直すスレッド (§7.7)。Topic の層より先に落とす
+    _resolver: Option<crate::topics::Resolver>,
+    /// ノードの型記述サービス (§7.7)
+    _type_description: Option<crate::type_description::Provider>,
     /// 型の名前から schema を引くサービス (§8.3)。Topic の層より先に落とす
     _schema: Option<SchemaService>,
     /// ROS 2 の Topic の層 (§5〜§9)
@@ -66,6 +70,24 @@ pub(crate) fn start(manifest: &Value, host: ServerHost) -> Result<(Server, Strin
     } else {
         None
     };
+    let type_description = if topics.type_description_service() {
+        let service_name = topics
+            .node()
+            .expand(crate::type_description::SERVICE_NAME)
+            .map_err(|e| BrokerError::error(format!("ros2: {e}")))?;
+        let layer = topics.clone();
+        let lookup: Arc<crate::type_description::Lookup> = Arc::new(move |n: &str, h: &str| layer.served_type(n, h));
+        Some(crate::type_description::serve(
+            participant.participant(),
+            participant.clone(),
+            &topics.type_description_type(),
+            &service_name,
+            lookup,
+        )?)
+    } else {
+        None
+    };
+    let resolver = topics.start_resolver(host)?;
     let (request_topic, reply_topic) = crud_topics(&name.instance);
     let replier = {
         let dp = participant.participant();
@@ -127,7 +149,7 @@ pub(crate) fn start(manifest: &Value, host: ServerHost) -> Result<(Server, Strin
             })?
     };
     let actual = name.to_string();
-    Ok((Server { _schema: schema, topics, stop, recv: Some(recv), requests, _replier: replier, participant, name }, actual))
+    Ok((Server { _resolver: resolver, _type_description: type_description, _schema: schema, topics, stop, recv: Some(recv), requests, _replier: replier, participant, name }, actual))
 }
 
 /// 同じドメインに同じ instance のサーバーがいたら警告を 1 回出す (§4.2)。出したら true

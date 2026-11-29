@@ -11,26 +11,35 @@
 //!   出す・取り込む Topic の名前付き型は覚えておき、`/juiz/get_schema` (crate::schema_service) で答える。
 //! - 二重配送 (§9): 書き手の USER_DATA に `juiz=<System の UUID>;` を載せ、その印のある書き手の標本は
 //!   `from_juiz: true` でなければ取り込まない。自分の participant の書いた標本は取り込まない。
+//! - 型記述サービス (§7.7、[`crate::type_description`]): 取り込む topic の `type` を省いたときと、その .msg が
+//!   見つからないときは、取り込みを待たせておき ([`TopicLayer::start_resolver`])、書き手が見えたら書き手の型を
+//!   その型記述サービスから取って取り込む (ホストに一覧が変わったことを知らせる、broker-plugin-abi.md §16.10)。
+//!   ブローカーのノードも、出す・取り込む Topic の ROS の型を `~/get_type_description` で答える。
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use juiz_idl::ros2::{
     export_ros2, import_message, std_ros_type, Ros2ExportOptions, Ros2ImportOptions, STD_MAP,
 };
-use juiz_sdk::broker_cabi::{BrokerError, TopicDecl, TopicInfo, TopicPublisher, TopicSink, TopicSubscriber};
+use juiz_sdk::broker_cabi::{
+    BrokerError, ServerHost, TopicDecl, TopicInfo, TopicPublisher, TopicSink, TopicSubscriber,
+};
 use juiz_sdk::log;
 use juiz_types::{read_value, DataType, TypeSchema};
-use rustorb_dds_ros2::{MessageType, Node, QosProfile, RosPublisher, TypeLibrary, UserData, Value as RosValue};
+use rustorb_dds_ros2::{
+    MessageType, Node, QosProfile, RosPublisher, ServiceType, TypeLibrary, UserData, Value as RosValue,
+};
 use serde_json::Value;
 
 use crate::conf::{Direction, Export, Ros2Conf, TopicEntry};
 use crate::convert;
 use crate::participant::SharedParticipant;
 use crate::std_msgs;
+use crate::type_description::{self, FetchError};
 use crate::type_map::TypeMap;
 
 /// 書き手の USER_DATA の、juiz の書いたものの印 (§9.2)
@@ -38,6 +47,12 @@ pub const JUIZ_USER_DATA_KEY: &str = "juiz";
 
 /// 取り込みのスレッドが止める知らせを確かめる間隔
 const TAKE_POLL: Duration = Duration::from_millis(200);
+/// 型記述サービスを待つ取り込みを見直す間隔 (§7.7)
+const RESOLVE_POLL: Duration = Duration::from_millis(500);
+/// 型記述サービスに問い合わせて取れなかった取り込みを、次に試すまでの時間
+const RESOLVE_RETRY: Duration = Duration::from_secs(5);
+/// 型記述サービスの応答を待つ時間
+const RESOLVE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// juiz の型が ROS の型のどれにもならない基本型の Topic を出すときの型 (ROS 2 の std_msgs のフィールド 1 つの型)
 fn primitive_ros_type(t: &DataType) -> Option<&'static str> {
@@ -109,6 +124,18 @@ struct Import {
     qos: QosProfile,
 }
 
+/// 型記述サービスから型を取るのを待っている取り込み (§7.7)
+#[derive(Clone)]
+struct Pending {
+    entry: TopicEntry,
+    ros_name: String,
+    /// conf の type (書いてあれば。その .msg が見つからなかった)
+    want: Option<String>,
+    next_try: Instant,
+    /// 取れなかった理由を warn で出したか (2 回目からは debug)
+    warned: bool,
+}
+
 struct Inner {
     conf: Ros2Conf,
     maps: TypeMap,
@@ -123,9 +150,17 @@ struct Inner {
     /// 対応表の juiz の型 → ROS の型のうち、.msg のあるもの (文を作らない) と無いもの (名前だけ変える)
     export_names: HashMap<String, String>,
     export_renames: HashMap<String, String>,
-    imports: Vec<Import>,
+    imports: Mutex<Vec<Arc<Import>>>,
+    /// 型記述サービスから型を取るのを待っている取り込み (§7.7)
+    pending: Mutex<Vec<Pending>>,
     /// 出す・取り込む Topic の名前付き型 (覚えた順、§8.3)
     known: Mutex<Vec<DataType>>,
+    /// 出す・取り込む Topic の ROS の型 (型ハッシュ → 型)。型記述サービスで答える (§7.7)
+    served: Mutex<HashMap<String, MessageType>>,
+    /// 知っている .msg の文 (ROS の型 → 文)。同梱・出すときに作った・型記述サービスから取ったもの
+    texts: Mutex<HashMap<String, String>>,
+    /// 型記述サービスの型 (type_description_interfaces/srv/GetTypeDescription)
+    type_description: ServiceType,
     once: Once,
 }
 
@@ -165,9 +200,19 @@ impl TopicLayer {
         );
         // .msg の探し先 (§7.6): conf の msg_paths → AMENT_PREFIX_PATH の share → 同梱の標準メッセージ
         let mut library = TypeLibrary::with_dirs(conf.msg_paths.iter());
-        for (name, text) in std_msgs::BUNDLED.iter().chain(std_msgs::JUIZ_MSGS).chain(std_msgs::JUIZ_SRVS) {
+        let mut texts = HashMap::new();
+        for (name, text) in std_msgs::BUNDLED
+            .iter()
+            .chain(std_msgs::JUIZ_MSGS)
+            .chain(std_msgs::JUIZ_SRVS)
+            .chain(std_msgs::TYPE_DESCRIPTION)
+        {
             library.add_text(name, text).expect("the bundled messages have valid names");
+            texts.insert(name.to_string(), text.to_string());
         }
+        let type_description = library
+            .service(type_description::SRV_TYPE)
+            .map_err(|e| BrokerError::error(format!("ros2: the type {} can not be made. {e}", type_description::SRV_TYPE)))?;
         let mut export_names = HashMap::new();
         let mut export_renames = HashMap::new();
         for (juiz, ros) in maps.juiz_to_ros.iter() {
@@ -198,25 +243,91 @@ impl TopicLayer {
             published_names: Mutex::default(),
             export_names,
             export_renames,
-            imports: Vec::new(),
+            imports: Mutex::default(),
+            pending: Mutex::default(),
             known: Mutex::default(),
+            served: Mutex::default(),
+            texts: Mutex::new(texts),
+            type_description,
             once: Once::default(),
         };
-        inner.imports = inner.prepare_imports();
-        for i in inner.imports.iter() {
-            if let Some(t) = &i.juiz_type {
-                inner.remember(t);
-            }
+        let (imports, pending) = inner.prepare_imports();
+        for i in imports.iter() {
+            inner.taken_in(i);
         }
+        inner.imports = Mutex::new(imports.into_iter().map(Arc::new).collect());
+        inner.pending = Mutex::new(pending);
         Ok(TopicLayer { inner: Arc::new(inner) })
     }
 
     pub fn imports(&self) -> Vec<TopicDecl> {
         self.inner
             .imports
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
             .iter()
             .map(|i| TopicDecl { name: i.entry.juiz.clone(), schema: i.schema.clone() })
             .collect()
+    }
+
+    /// 型記述サービスを待つ取り込みがあれば、それを見直すスレッドを始める (§7.7)。型が取れて取り込めるように
+    /// なったら一覧に足し、ホストに知らせる (broker-plugin-abi.md §16.10)
+    pub fn start_resolver(&self, host: ServerHost) -> Result<Option<Resolver>, BrokerError> {
+        if self.inner.pending.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+            return Ok(None);
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let inner = self.inner.clone();
+        let thread = {
+            let stop = stop.clone();
+            std::thread::Builder::new()
+                .name("ros2_broker_resolve".to_owned())
+                .spawn(move || resolve_loop(&inner, host, &stop))?
+        };
+        Ok(Some(Resolver { stop, thread: Some(thread) }))
+    }
+
+    /// 型記述サービス (§7.7) で答える型: 型ハッシュ (空なら名前) が合う、出す・取り込む Topic の ROS の型と、
+    /// 知っている .msg の文
+    pub fn served_type(&self, type_name: &str, type_hash: &str) -> Option<(MessageType, Vec<(String, String)>)> {
+        let served = self.inner.served.lock().unwrap_or_else(|e| e.into_inner());
+        let m = if type_hash.is_empty() {
+            served.values().find(|m| m.name().to_string() == type_name)
+        } else {
+            served.get(type_hash).filter(|m| m.name().to_string() == type_name)
+        }?
+        .clone();
+        drop(served);
+        let desc = m.type_description();
+        let texts = self.inner.texts.lock().unwrap_or_else(|e| e.into_inner());
+        let library = self.inner.library.lock().unwrap_or_else(|e| e.into_inner());
+        let mut sources = Vec::new();
+        for t in std::iter::once(&desc.type_description).chain(desc.referenced_type_descriptions.iter()) {
+            let text = rustorb_dds_ros2::names::TypeName::parse(&t.type_name)
+                .ok()
+                .and_then(|n| library.find_file(&n))
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .or_else(|| texts.get(&t.type_name).cloned());
+            if let Some(text) = text {
+                sources.push((t.type_name.clone(), text));
+            }
+        }
+        Some((m, sources))
+    }
+
+    /// 型記述サービスを出すか (conf の type_description_service)
+    pub fn type_description_service(&self) -> bool {
+        self.inner.conf.type_description_service
+    }
+
+    /// 型記述サービスの型
+    pub fn type_description_type(&self) -> ServiceType {
+        self.inner.type_description.clone()
+    }
+
+    /// Topic の層のノード
+    pub fn node(&self) -> &Node {
+        &self.inner.node
     }
 
     /// 覚えている名前付き型から、`type_name` (完全名か識別子) と `fingerprint` (空なら問わない) に合う型 (§8.3)
@@ -282,77 +393,166 @@ impl Inner {
             .cloned()
     }
 
-    /// conf の from_ros・both の項目から、取り込む Topic の型を決める (§5.2 の 1)。決められないものは warn で除く
-    fn prepare_imports(&self) -> Vec<Import> {
-        let options = self.import_options();
+    /// 取り込んだ Topic の型を覚える (§8.3 の名前付き型、§7.7 の ROS の型)
+    fn taken_in(&self, i: &Import) {
+        if let Some(t) = &i.juiz_type {
+            self.remember(t);
+        }
+        self.serve_type(&i.message);
+    }
+
+    /// 型記述サービスで答える ROS の型に足す
+    fn serve_type(&self, m: &MessageType) {
+        self.served.lock().unwrap_or_else(|e| e.into_inner()).insert(m.type_hash().to_string(), m.clone());
+    }
+
+    /// conf の from_ros・both の項目から、取り込む Topic の型を決める (§5.2 の 1)。決められないものは warn で除く。
+    /// type を省いたものと、type の .msg が見つからないものは、型記述サービスを待つ (§7.7)
+    fn prepare_imports(&self) -> (Vec<Import>, Vec<Pending>) {
         let mut out = Vec::new();
+        let mut pending = Vec::new();
         for entry in self.conf.topics.iter().filter(|t| t.direction.from_ros()) {
-            let (Some(ros_name), Some(ros_type)) = (&entry.ros_name, &entry.ros_type) else { continue };
+            let Some(ros_name) = &entry.ros_name else { continue };
+            let wait = |want: Option<String>| Pending {
+                entry: entry.clone(),
+                ros_name: ros_name.clone(),
+                want,
+                next_try: Instant::now(),
+                warned: false,
+            };
+            let Some(ros_type) = &entry.ros_type else {
+                log::info!(
+                    "juiz_ros2_broker: the ROS 2 topic '{ros_name}' has no type in the conf; it is taken in when its writer \
+                     is seen and the writer's node tells the type (type description service)"
+                );
+                pending.push(wait(None));
+                continue;
+            };
             let ros_type = crate::type_map::full_ros_type(ros_type);
-            let r = (|| -> Result<Import, String> {
-                if ros_type == std_msgs::VALUE {
-                    let message = self
-                        .library
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .message(&ros_type)
-                        .map_err(|e| format!("{e}"))?;
-                    return Ok(Import {
-                        entry: entry.clone(),
-                        ros_name: ros_name.clone(),
-                        message,
-                        juiz_type: None,
-                        schema: None,
-                        qos: self.conf.qos_of(Some(entry)).map_err(|e| e.to_string())?,
-                    });
-                }
-                let message = self
-                    .library
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .message(&ros_type)
-                    .map_err(|e| format!("{e}"))?;
-                let juiz_type = match self.maps.ros_to_juiz.get(&ros_type) {
-                    Some(j) => match juiz_std_type(j) {
-                        Some(t) => t,
-                        None => {
-                            log::warn!(
-                                "juiz_ros2_broker: the type map maps '{ros_type}' to '{j}', but the broker knows only \
-                                 the juiz_std types; '{ros_type}' is taken in as made from its .msg"
-                            );
-                            import_message(&ros_type, &options).map_err(|e| e.to_string())?
-                        }
-                    },
-                    None => import_message(&ros_type, &options).map_err(|e| e.to_string())?,
-                };
-                let schema = TypeSchema::from_data_type(&juiz_type).map_err(|e| e.to_string())?;
-                let qos = self.conf.qos_of(Some(entry)).map_err(|e| e.to_string())?;
-                Ok(Import {
-                    entry: entry.clone(),
-                    ros_name: ros_name.clone(),
-                    message,
-                    juiz_type: Some(juiz_type),
-                    schema: Some(serde_json::to_value(schema).map_err(|e| e.to_string())?),
-                    qos,
-                })
-            })();
-            match r {
-                Ok(i) => {
+            let found = self.library.lock().unwrap_or_else(|e| e.into_inner()).message(&ros_type);
+            if let Err(rustorb_dds_ros2::Error::NotFound(e)) = &found {
+                if ros_type != std_msgs::VALUE {
                     log::info!(
-                        "juiz_ros2_broker: takes the ROS 2 topic '{}' ({ros_type}) in as the juiz topic '{}' ({})",
-                        i.ros_name,
-                        i.entry.juiz,
-                        i.juiz_type.as_ref().map(DataType::display_name).unwrap_or_else(|| "no type".to_owned())
+                        "juiz_ros2_broker: no .msg of '{ros_type}' is found ({e}); the ROS 2 topic '{ros_name}' is taken in \
+                         when its writer's node tells the type (type description service)"
                     );
-                    out.push(i)
+                    pending.push(wait(Some(ros_type)));
+                    continue;
                 }
+            }
+            match self.make_import(entry, ros_name, &ros_type, &[]) {
+                Ok(i) => out.push(i),
                 Err(e) => log::warn!(
                     "juiz_ros2_broker: the ROS 2 topic '{ros_name}' is not taken in: {e} (searched {:?}, AMENT_PREFIX_PATH, the bundled messages)",
                     self.conf.msg_paths
                 ),
             }
         }
-        out
+        (out, pending)
+    }
+
+    /// 取り込む Topic 1 つの型を決める。`extra` は型記述サービスから取った .msg の文 (ROS の型 → 文)
+    fn make_import(&self, entry: &TopicEntry, ros_name: &str, ros_type: &str, extra: &[(String, String)]) -> Result<Import, String> {
+        let mut options = self.import_options();
+        for (name, text) in extra {
+            options.texts.insert(name.clone(), text.clone());
+        }
+        let qos = self.conf.qos_of(Some(entry)).map_err(|e| e.to_string())?;
+        let message = {
+            let mut library = self.library.lock().unwrap_or_else(|e| e.into_inner());
+            for (name, text) in extra {
+                library.add_text(name, text).map_err(|e| e.to_string())?;
+            }
+            library.message(ros_type).map_err(|e| format!("{e}"))?
+        };
+        let i = if ros_type == std_msgs::VALUE {
+            Import { entry: entry.clone(), ros_name: ros_name.to_owned(), message, juiz_type: None, schema: None, qos }
+        } else {
+            let juiz_type = match self.maps.ros_to_juiz.get(ros_type) {
+                Some(j) => match juiz_std_type(j) {
+                    Some(t) => t,
+                    None => {
+                        log::warn!(
+                            "juiz_ros2_broker: the type map maps '{ros_type}' to '{j}', but the broker knows only \
+                             the juiz_std types; '{ros_type}' is taken in as made from its .msg"
+                        );
+                        import_message(ros_type, &options).map_err(|e| e.to_string())?
+                    }
+                },
+                None => import_message(ros_type, &options).map_err(|e| e.to_string())?,
+            };
+            let schema = TypeSchema::from_data_type(&juiz_type).map_err(|e| e.to_string())?;
+            Import {
+                entry: entry.clone(),
+                ros_name: ros_name.to_owned(),
+                message,
+                juiz_type: Some(juiz_type),
+                schema: Some(serde_json::to_value(schema).map_err(|e| e.to_string())?),
+                qos,
+            }
+        };
+        log::info!(
+            "juiz_ros2_broker: takes the ROS 2 topic '{}' ({ros_type}) in as the juiz topic '{}' ({})",
+            i.ros_name,
+            i.entry.juiz,
+            i.juiz_type.as_ref().map(DataType::display_name).unwrap_or_else(|| "no type".to_owned())
+        );
+        Ok(i)
+    }
+
+    /// 待っている取り込み 1 つの型を決めようとする (§7.7)。決まれば Import
+    fn resolve(&self, p: &Pending) -> Result<Import, FetchError> {
+        let dds_topic = rustorb_dds_ros2::names::topic_to_dds(&p.ros_name).map_err(|e| FetchError::Failed(e.to_string()))?;
+        let dp = self.participant.participant();
+        let own = dp.guid().prefix;
+        // type を省いたときは、書き手の型の .msg が手元にあり型ハッシュが合えば、それを使う
+        if p.want.is_none() {
+            let writers = type_description::writer_types(dp, &dds_topic, None, own);
+            if writers.is_empty() {
+                return Err(FetchError::NotYet(format!("no writer of '{}' is seen yet", p.ros_name)));
+            }
+            for w in writers.iter() {
+                let local = self.library.lock().unwrap_or_else(|e| e.into_inner()).message(&w.ros_type);
+                if let Ok(m) = local {
+                    if w.hash.is_none_or(|h| h == m.type_hash()) {
+                        log::info!("juiz_ros2_broker: the writer of '{}' writes {}; its .msg is here", p.ros_name, w.ros_type);
+                        return self.make_import(&p.entry, &p.ros_name, &w.ros_type, &[]).map_err(FetchError::Failed);
+                    }
+                }
+            }
+        }
+        let base: Vec<std::path::PathBuf> = self.conf.msg_paths.clone();
+        let fetched = {
+            // 標準の型は同梱の文と探し先から (型記述の応答の文が参照する)
+            let texts: Vec<(String, String)> =
+                self.texts.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+            let mut f = type_description::fetch(
+                dp,
+                &self.type_description,
+                &dds_topic,
+                p.want.as_deref(),
+                own,
+                &base,
+                &texts,
+                RESOLVE_TIMEOUT,
+            )?;
+            f.texts.retain(|(n, _)| !texts.iter().any(|(k, _)| k == n));
+            f
+        };
+        log::info!(
+            "juiz_ros2_broker: {} told the type of '{}': {} ({})",
+            fetched.service,
+            p.ros_name,
+            fetched.ros_type,
+            fetched.hash
+        );
+        {
+            let mut texts = self.texts.lock().unwrap_or_else(|e| e.into_inner());
+            for (n, t) in fetched.texts.iter() {
+                texts.entry(n.clone()).or_insert_with(|| t.clone());
+            }
+        }
+        self.make_import(&p.entry, &p.ros_name, &fetched.ros_type, &fetched.texts).map_err(FetchError::Failed)
     }
 
     /// 出すかどうか (§5.1 の表)
@@ -433,6 +633,7 @@ impl Inner {
         if let Some(t) = &juiz_type {
             this.remember(t);
         }
+        this.serve_type(&message);
         let ros_name = match entry.and_then(|e| e.ros_name.clone()) {
             Some(n) => n,
             None => {
@@ -541,16 +742,24 @@ impl Inner {
                 log::debug!("juiz_ros2_broker: '{}' is read from its .msg file", m.ros_type);
             }
             library.add_text(&m.ros_type, &m.text).map_err(|e| e.to_string())?;
+            self.texts.lock().unwrap_or_else(|e| e.into_inner()).insert(m.ros_type.clone(), m.text.clone());
             owners.insert(m.ros_type.clone(), m.juiz_type.clone());
         }
         library.message(&ex.ros_type).map_err(|e| e.to_string())
     }
 
     fn subscribe(this: &Arc<Inner>, topic: TopicInfo, sink: TopicSink) -> Result<Option<Subscriber>, BrokerError> {
-        let Some(import) = this.imports.iter().position(|i| i.entry.juiz == topic.name) else {
+        let found = this
+            .imports
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|i| i.entry.juiz == topic.name)
+            .cloned();
+        let Some(import) = found else {
             return Ok(None);
         };
-        let i = &this.imports[import];
+        let i = &import;
         let mut ud = UserData::new();
         ud.set(JUIZ_USER_DATA_KEY, if this.system_uuid.is_empty() { "-" } else { &this.system_uuid });
         let subscription = this
@@ -643,12 +852,12 @@ pub fn generic_to_msgpack(v: &RosValue) -> Result<Vec<u8>, String> {
 /// 取り込みのスレッド。標本を順に juiz の値にして sink に渡す (broker-plugin-abi.md §16.5)
 fn take_loop(
     inner: &Inner,
-    import: usize,
+    import: Arc<Import>,
     subscription: rustorb_dds_ros2::RosSubscription,
     sink: TopicSink,
     stop: &AtomicBool,
 ) {
-    let i = &inner.imports[import];
+    let i = &import;
     let own = inner.participant.participant().guid().prefix;
     let mut warned_value = false;
     let mut warned_qos = false;
@@ -704,6 +913,83 @@ fn take_loop(
         }
     }
     log::debug!("juiz_ros2_broker: stopped taking '{}'", i.ros_name);
+}
+
+/// 型記述サービスを待つ取り込みを見直すスレッド (§7.7)。落とすと止めて待つ
+pub struct Resolver {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Drop for Resolver {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn resolve_loop(inner: &Inner, host: ServerHost, stop: &AtomicBool) {
+    let mut warned_host = false;
+    while !stop.load(Ordering::SeqCst) {
+        let now = Instant::now();
+        let due: Vec<usize> = {
+            let pending = inner.pending.lock().unwrap_or_else(|e| e.into_inner());
+            if pending.is_empty() {
+                break;
+            }
+            pending.iter().enumerate().filter(|(_, p)| p.next_try <= now).map(|(i, _)| i).collect()
+        };
+        let mut added = false;
+        // 後ろから見る (決まったものを取り除くため)
+        for idx in due.into_iter().rev() {
+            if stop.load(Ordering::SeqCst) {
+                return;
+            }
+            let p = inner.pending.lock().unwrap_or_else(|e| e.into_inner())[idx].clone();
+            match inner.resolve(&p) {
+                Ok(import) => {
+                    inner.taken_in(&import);
+                    inner.imports.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::new(import));
+                    inner.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(idx);
+                    added = true;
+                }
+                Err(FetchError::NotYet(why)) => {
+                    log::trace!("juiz_ros2_broker: '{}': {why}", p.ros_name);
+                    inner.pending.lock().unwrap_or_else(|e| e.into_inner())[idx].next_try = now + RESOLVE_POLL;
+                }
+                Err(FetchError::Failed(why)) => {
+                    let mut pending = inner.pending.lock().unwrap_or_else(|e| e.into_inner());
+                    let q = &mut pending[idx];
+                    if q.warned {
+                        log::debug!("juiz_ros2_broker: the type of the ROS 2 topic '{}' is not known yet: {why}", q.ros_name);
+                    } else {
+                        q.warned = true;
+                        log::warn!(
+                            "juiz_ros2_broker: the type of the ROS 2 topic '{}' can not be taken from its writer yet: {why}. \
+                             Tried again every {} s",
+                            q.ros_name,
+                            RESOLVE_RETRY.as_secs()
+                        );
+                    }
+                    q.next_try = now + RESOLVE_RETRY;
+                }
+            }
+        }
+        if added && !host.topic_imports_changed() && !warned_host {
+            warned_host = true;
+            log::warn!(
+                "juiz_ros2_broker: this juiz is too old to take in topics found after the start (broker-plugin-abi.md §16.10); \
+                 update juiz, or give the type's .msg in msg_paths"
+            );
+        }
+        let deadline = Instant::now() + RESOLVE_POLL;
+        while Instant::now() < deadline && !stop.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    log::debug!("juiz_ros2_broker: stopped waiting for type descriptions");
 }
 
 /// 出している Topic 1 つ

@@ -12,7 +12,13 @@
 //! geometry_msgs/msg/Twist)、`/status` (acme.robot.Status → acme_robot_msgs/msg/Status)、`/untyped` (型なし →
 //! juiz_msgs/msg/Value、generic_value: true)。200 ms ごとに書く。
 //! 取り込む (ROS → juiz): `/ros_chatter` (std_msgs/msg/String)、`/ros_twist` (geometry_msgs/msg/Twist)、
-//! `/ros_status` (acme_robot_msgs/msg/Status)、`/ros_generic` (juiz_msgs/msg/Value)。届いた値を `RECV <topic> <JSON>` の行で標準出力に書く。
+//! `/ros_status` (acme_robot_msgs/msg/Status)、`/ros_generic` (juiz_msgs/msg/Value)、`/ros_probe` (型を書かない。
+//! 書き手のノードの型記述サービスから取る、§7.7)。届いた値を `RECV <topic> <JSON>` の行で標準出力に書く。
+//!
+//! ```sh
+//! # DDS の TypeObject (XTypes の TypeLookup) で topic の型が取れるかを見る (ros2-broker.md §7.7 の調べ)
+//! cargo run --example ros2_interop -- probe-types /chatter /ros_probe
+//! ```
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -110,6 +116,10 @@ fn recv_generic(args: CapsuleMap) -> JuizResult<Capsule> {
     recv("ros_generic", args)
 }
 
+fn recv_probe(args: CapsuleMap) -> JuizResult<Capsule> {
+    recv("ros_probe", args)
+}
+
 /// 型の無い Topic (汎用の型 juiz_msgs/msg/Value で出る、ros2-broker.md §8)
 fn make_untyped(a: CapsuleMap) -> JuizResult<Capsule> {
     let n = a.get("n")?.lock_as_value(|v| v.as_i64().unwrap_or(0))?;
@@ -151,7 +161,9 @@ fn run(msg_dir: PathBuf) -> JuizResult<()> {
                     { "ros_name": "/ros_chatter", "direction": "from_ros", "type": "std_msgs/msg/String" },
                     { "ros_name": "/ros_twist", "direction": "from_ros", "type": "geometry_msgs/msg/Twist" },
                     { "ros_name": "/ros_status", "direction": "from_ros", "type": "acme_robot_msgs/msg/Status" },
-                    { "ros_name": "/ros_generic", "direction": "from_ros", "type": "juiz_msgs/msg/Value" }
+                    { "ros_name": "/ros_generic", "direction": "from_ros", "type": "juiz_msgs/msg/Value" },
+                    // 型を書かない: 書き手のノードの型記述サービスから取る (§7.7)
+                    { "ros_name": "/ros_probe", "direction": "from_ros" }
                 ]
             }
         } ]
@@ -175,6 +187,7 @@ fn run(msg_dir: PathBuf) -> JuizResult<()> {
             (ProcessManifest::new("recv_twist").use_memo(false).add_object_arg("msg", "", jvalue!({})), recv_twist),
             (ProcessManifest::new("recv_status").use_memo(false).add_object_arg("msg", "", jvalue!({})), recv_status),
             (ProcessManifest::new("recv_generic").use_memo(false).add_object_arg("msg", "", jvalue!({})), recv_generic),
+            (ProcessManifest::new("recv_probe").use_memo(false).add_object_arg("msg", "", jvalue!({})), recv_probe),
             (ProcessManifest::new("untyped").use_memo(false).add_int_arg("n", "", 0), make_untyped),
         ];
         let mut publishers = Vec::new();
@@ -195,6 +208,8 @@ fn run(msg_dir: PathBuf) -> JuizResult<()> {
                 ("recv_twist", "ros_twist"),
                 ("recv_status", "ros_status"),
                 ("recv_generic", "ros_generic"),
+                // 型が取れるまで Topic は無いが、subscribe 側は先に作っておける (取り込まれたらつながる)
+                ("recv_probe", "ros_probe"),
             ] {
                 let p = cb.worker_mut().create_process_ref(&ProcessManifest::new(t).name(&format!("{t}0")).use_memo(false))?;
                 cb.worker_mut().process_subscribe_topic(p, &"msg".to_owned(), TopicManifest::new(topic))?;
@@ -213,6 +228,29 @@ fn run(msg_dir: PathBuf) -> JuizResult<()> {
     })
 }
 
+/// DDS の TypeObject (DDS-XTypes の TypeLookup、TypeInformation) で topic の型が取れるかを見る (§7.7 の調べ)。
+/// `TYPEOBJECT <topic> yes <DDS の型の名前>` か `TYPEOBJECT <topic> no` と、書き手の型と USER_DATA の型ハッシュを書く
+fn probe_types(topics: &[String]) {
+    let domain = std::env::var("ROS_DOMAIN_ID").ok().and_then(|d| d.parse::<u32>().ok()).unwrap_or(0);
+    let dp = rustorb_dds::DomainParticipant::new(domain).expect("a participant");
+    for topic in topics {
+        let dds = format!("rt{topic}");
+        let ty = dp.discover_topic_type(&dds, Duration::from_secs(10)).expect("discover_topic_type");
+        for w in dp.discovered_publications(Some(&dds)) {
+            let hash = rustorb_dds_ros2::UserData::parse(&w.user_data).type_hash();
+            println!("WRITER {topic} {} {}", w.type_name, hash.map(|h| h.to_string()).unwrap_or_else(|| "-".to_owned()));
+        }
+        // discover_topic_type は読み手の TypeInformation も使うので、読み手も書いておく
+        for r in dp.discovered_subscriptions(Some(&dds)) {
+            println!("READER {topic} {}", r.type_name);
+        }
+        match ty {
+            Some(t) => println!("TYPEOBJECT {topic} yes {}", t.get_name()),
+            None => println!("TYPEOBJECT {topic} no"),
+        }
+    }
+}
+
 fn main() -> JuizResult<()> {
     let _ = juiz_core::env_logger::try_init();
     let args: Vec<String> = std::env::args().collect();
@@ -222,8 +260,12 @@ fn main() -> JuizResult<()> {
             Ok(())
         }
         Some("run") => run(PathBuf::from(args.get(2).map(String::as_str).unwrap_or("."))),
+        Some("probe-types") => {
+            probe_types(&args[2..]);
+            Ok(())
+        }
         _ => {
-            eprintln!("usage: ros2_interop write-msgs <dir> | run <msg_dir>");
+            eprintln!("usage: ros2_interop write-msgs <dir> | run <msg_dir> | probe-types <topic>...");
             std::process::exit(2)
         }
     }

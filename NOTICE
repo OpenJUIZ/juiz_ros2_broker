@@ -6,7 +6,9 @@ This product includes ROS 2 interface definitions (.msg files) in ros2_msgs/,
 copied unchanged from ROS 2 Jazzy, so that the broker can send the standard
 messages on machines without ROS 2 (docs/spec/ros2-broker.md 7.1 of OpenJUIZ/juiz):
 
-- builtin_interfaces/msg/{Time,Duration}.msg
+- builtin_interfaces/msg/{Time,Duration}.msg,
+  type_description_interfaces/msg/{Field,FieldType,IndividualTypeDescription,KeyValue,TypeDescription,TypeSource}.msg,
+  type_description_interfaces/srv/GetTypeDescription.srv
   from https://github.com/ros2/rcl_interfaces (branch jazzy)
 - std_msgs/msg/{Header,String,Bool,Int32,Int64,Float32,Float64}.msg,
   geometry_msgs/msg/{Point,Vector3,Quaternion,Pose,Twist,PoseStamped,Transform,TransformStamped}.msg,

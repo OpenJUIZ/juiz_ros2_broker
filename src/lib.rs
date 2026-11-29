@@ -32,6 +32,7 @@ pub mod schema_service;
 mod server;
 mod std_msgs;
 mod topics;
+pub mod type_description;
 mod type_map;
 
 pub use name::BrokerName;

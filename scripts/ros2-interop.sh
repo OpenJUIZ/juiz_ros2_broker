@@ -17,6 +17,10 @@
 # - ノードとして見える (ros2 node list、ros2 topic info -v のノード名)。独自型の型ハッシュ (RIHS01) が、ROS 2 で
 #   ビルドした型のものと同じ
 # - 書き手の USER_DATA の juiz=<uuid>; (§9.2) を ROS 2 の rmw が気にしない (上の echo・listener が受け取れること)
+# - 型記述サービス (§7.7): juiz の側に .msg の無い独自型 probe_msgs/msg/Probe を rclpy のノード
+#   (scripts/ros2-probe-talker.py) が /ros_probe に書き、conf に type を書かずに取り込む。ブローカーのノードの
+#   /juiz_interop/get_type_description に ros2 service call で /status の型を聞く。
+#   DDS の TypeObject (XTypes の TypeLookup) で rclpy・rclcpp の topic の型が取れるかを調べて INFO の行に書く
 #
 # 環境変数:
 #   BIN      examples/ros2_interop の実行ファイル (既定 target/debug/examples/ros2_interop)
@@ -62,6 +66,52 @@ cp -r "$ROOT/ros2/juiz_msgs" "$OUT/ws/src/"
 # juiz_msgs の C++ の読み取りライブラリの試験 (test_juiz_value)
 (cd "$OUT/ws" && colcon test --packages-select juiz_msgs >"$OUT/colcon-test.log" 2>&1 && colcon test-result --verbose >>"$OUT/colcon-test.log" 2>&1) \
   || { cat "$OUT/colcon-test.log"; exit 1; }
+# 型記述サービスの確かめに使う独自型 probe_msgs は別のワークスペースに置き、書き手 (rclpy) を走らせるときだけ
+# source する (juiz の側の探し先 msg_paths・AMENT_PREFIX_PATH に .msg が無いように)
+log "building probe_msgs (seen only by the ROS 2 side)"
+probe_pkg="$OUT/ws_probe/src/probe_msgs"
+mkdir -p "$probe_pkg/msg"
+cat >"$probe_pkg/msg/Probe.msg" <<'MSG'
+# a probe for the type description service (ros2-broker.md 7.7)
+int32 TOP=3
+string name "none"
+int32 count
+float64[] values
+probe_msgs/Part[<=2] parts
+geometry_msgs/Twist twist
+MSG
+cat >"$probe_pkg/msg/Part.msg" <<'MSG'
+string<=8 label
+bool ok
+MSG
+cat >"$probe_pkg/package.xml" <<'XML'
+<?xml version="1.0"?>
+<package format="3">
+  <name>probe_msgs</name>
+  <version>0.0.0</version>
+  <description>A message for checking the type description service with juiz_ros2_broker</description>
+  <maintainer email="nobody@example.com">juiz</maintainer>
+  <license>MIT OR Apache-2.0</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <buildtool_depend>rosidl_default_generators</buildtool_depend>
+  <depend>geometry_msgs</depend>
+  <exec_depend>rosidl_default_runtime</exec_depend>
+  <member_of_group>rosidl_interface_packages</member_of_group>
+  <export><build_type>ament_cmake</build_type></export>
+</package>
+XML
+cat >"$probe_pkg/CMakeLists.txt" <<'CMAKE'
+cmake_minimum_required(VERSION 3.8)
+project(probe_msgs)
+find_package(ament_cmake REQUIRED)
+find_package(rosidl_default_generators REQUIRED)
+find_package(geometry_msgs REQUIRED)
+rosidl_generate_interfaces(${PROJECT_NAME} "msg/Probe.msg" "msg/Part.msg" DEPENDENCIES geometry_msgs)
+ament_export_dependencies(rosidl_default_runtime)
+ament_package()
+CMAKE
+(cd "$OUT/ws_probe" && colcon build --event-handlers console_direct+ >"$OUT/colcon-probe.log" 2>&1) || { cat "$OUT/colcon-probe.log"; exit 1; }
+
 # ROS 2 の setup.bash は未定義の変数を読むので、source の間だけ set -u をやめる
 set +u
 # shellcheck disable=SC1091
@@ -126,6 +176,66 @@ pub_generic() { # dir
   return $ok
 }
 
+# 型記述サービス (§7.7): rclpy の書き手の独自型を、conf に type を書かずに取り込む
+probe_type_description() { # dir
+  local dir=$1 ok=0
+  bash -c "set +u; source '$OUT/ws_probe/install/setup.bash'; exec timeout 120 python3 '$ROOT/scripts/ros2-probe-talker.py'" \
+    >"$dir/probe_talker.log" 2>&1 &
+  local talker=$!
+  wait_for "$dir/juiz.log" 'RECV ros_probe' || ok=1
+  grep -m1 'RECV ros_probe' "$dir/juiz.log"
+  grep -m1 'RECV ros_probe' "$dir/juiz.log" | grep -qF '"name":"probe"' || ok=1
+  grep -m1 'RECV ros_probe' "$dir/juiz.log" | grep -qF '"parts":[{"label":"a","ok":true}]' || ok=1
+  grep 'type description\|told the type' "$dir/juiz.err" | head -5
+  # rclpy のノードの型記述サービスと、DDS の TypeObject (§7.7 の調べ)
+  ros2 service list --no-daemon >"$dir/services.log" 2>&1
+  grep get_type_description "$dir/services.log"
+  kill "$talker" 2>/dev/null
+  wait "$talker" 2>/dev/null
+  return $ok
+}
+
+# rclpy の書き手の独自型が DDS の TypeObject で取れるか (§7.7 の調べ、成否は問わない)。
+# juiz の読み手 (rustorb-dds は自分の型の TypeInformation を出す) の無い topic で見る
+probe_typeobject_rclpy() { # dir
+  local dir=$1
+  bash -c "set +u; source '$OUT/ws_probe/install/setup.bash'; exec timeout 25 python3 '$ROOT/scripts/ros2-probe-talker.py' /typeobject_probe" \
+    >"$dir/probe_talker_typeobject.log" 2>&1 &
+  local talker=$!
+  sleep 3
+  "$BIN" probe-types /typeobject_probe >"$dir/typeobject_rclpy.log" 2>&1
+  cat "$dir/typeobject_rclpy.log"
+  kill "$talker" 2>/dev/null
+  wait "$talker" 2>/dev/null
+  return 0
+}
+
+# rclcpp (demo_nodes_cpp の talker) の topic の型が DDS の TypeObject で取れるか (§7.7 の調べ、成否は問わない)
+probe_typeobject_rclcpp() { # dir
+  local dir=$1
+  timeout 25 ros2 run demo_nodes_cpp talker --ros-args -r chatter:=typeobject_chatter >/dev/null 2>&1 &
+  local talker=$!
+  sleep 3
+  "$BIN" probe-types /typeobject_chatter >"$dir/typeobject_rclcpp.log" 2>&1
+  cat "$dir/typeobject_rclcpp.log"
+  kill "$talker" 2>/dev/null
+  wait "$talker" 2>/dev/null
+  return 0
+}
+
+# ブローカーのノードの型記述サービスに、ROS 2 の道具 (ros2 service call) で /status の型を聞く
+broker_type_description() { # dir
+  local dir=$1 hash
+  hash=$(grep -o 'RIHS01_[0-9a-f]*' "$dir/info_status.log" | head -n1)
+  [ -n "$hash" ] || { echo "no type hash of /status"; return 1; }
+  timeout "$TIMEOUT" ros2 service call /juiz_interop/get_type_description type_description_interfaces/srv/GetTypeDescription \
+    "{type_name: acme_robot_msgs/msg/Status, type_hash: $hash, include_type_sources: true}" >"$dir/get_type_description.log" 2>&1
+  cat "$dir/get_type_description.log"
+  grep -q 'successful=True' "$dir/get_type_description.log" \
+    && grep -q "type_name='acme_robot_msgs/msg/Wheel'" "$dir/get_type_description.log" \
+    && grep -q "encoding='msg'" "$dir/get_type_description.log"
+}
+
 same_type_hash() { # topic dir
   local topic=$1 dir=$2
   # 読み手 (ROS 2 でビルドした型) を立てて、書き手 (juiz) と読み手の型ハッシュを比べる
@@ -171,6 +281,7 @@ for rmw in "${RMW_LIST[@]}"; do
   check "$rmw: echo /status (own type)" echo_once /status acme_robot_msgs/msg/Status "$dir/echo_status.log" \
     "name: juiz" "mode: RUN" "speed: 2.0" "total: 1099511627776" "- 3.5"
   check "$rmw: type hash of the own type" same_type_hash /status "$dir"
+  check "$rmw: ros2 service call /juiz_interop/get_type_description" broker_type_description "$dir"
   check "$rmw: echo /untyped (juiz_msgs/msg/Value)" echo_once /untyped juiz_msgs/msg/Value "$dir/echo_untyped.log" \
     "encoding: msgpack"
   check "$rmw: juiz_value reads /untyped and /juiz/get_schema" bash -c \
@@ -194,6 +305,12 @@ for rmw in "${RMW_LIST[@]}"; do
   check "$rmw: juiz_value -> /ros_generic" pub_generic "$dir"
   check "$rmw: demo talker -> /ros_chatter" bash -c \
     "timeout 10 ros2 run demo_nodes_cpp talker --ros-args -r chatter:=ros_chatter >'$dir/talker.log' 2>&1; grep -q 'RECV ros_chatter {\"data\":\"Hello World: ' '$dir/juiz.log'"
+  check "$rmw: rclpy probe_msgs/msg/Probe -> /ros_probe (type description service)" probe_type_description "$dir"
+  probe_typeobject_rclpy "$dir"
+  probe_typeobject_rclcpp "$dir"
+  for f in "$dir/typeobject_rclpy.log" "$dir/typeobject_rclcpp.log"; do
+    while read -r line; do RESULTS+=("INFO $rmw: $line"); done < <(grep '^TYPEOBJECT' "$f" 2>/dev/null)
+  done
 
   kill "$juiz" 2>/dev/null
   wait "$juiz" 2>/dev/null
