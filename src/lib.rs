@@ -26,6 +26,7 @@ mod client;
 mod conf;
 mod convert;
 mod frame;
+mod image;
 mod name;
 mod participant;
 pub mod schema_service;

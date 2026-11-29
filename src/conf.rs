@@ -52,6 +52,8 @@ pub struct TopicEntry {
     pub ros_type: Option<String>,
     /// 全体の `qos` に重ねる QoS
     pub qos: Option<Value>,
+    /// 画像の Topic を sensor_msgs/msg/Image で出すときの header.frame_id (§7.10、既定は空)
+    pub frame_id: String,
 }
 
 /// `ros2:` の全体
@@ -86,7 +88,7 @@ const KEYS: [&str; 11] = [
     "qos",
     "topics",
 ];
-const TOPIC_KEYS: [&str; 5] = ["juiz", "direction", "ros_name", "type", "qos"];
+const TOPIC_KEYS: [&str; 6] = ["juiz", "direction", "ros_name", "type", "qos", "frame_id"];
 const QOS_KEYS: [&str; 5] = ["profile", "reliability", "durability", "history", "depth"];
 
 fn err(message: impl Into<String>) -> BrokerError {
@@ -309,7 +311,8 @@ fn topic_entry(t: &Value, at: &str, qos: &QosProfile) -> Result<TopicEntry, Brok
         // 起動の時に形を確かめる
         apply_qos(*qos, q, &format!("{at}.qos"))?;
     }
-    Ok(TopicEntry { juiz, direction, ros_name, ros_type, qos: qos_v })
+    let frame_id = get_str(obj, "frame_id", at)?.unwrap_or_default().to_owned();
+    Ok(TopicEntry { juiz, direction, ros_name, ros_type, qos: qos_v, frame_id })
 }
 
 #[cfg(test)]

@@ -1,6 +1,7 @@
 //! 同梱する ROS 2 の標準メッセージの .msg (ros2-broker.md §7.1・§7.6)
 //!
-//! datatype.md §25.2 の置き換え表の型と、それが参照する型、基本型の Topic を出すときの std_msgs の型。
+//! datatype.md §25.2 の置き換え表の型と、それが参照する型、基本型の Topic を出すときの std_msgs の型、
+//! 画像など大きなデータの型 (sensor_msgs の Image・CompressedImage・PointCloud2・PointField、§7.10)。
 //! ROS 2 Jazzy の ros2/common_interfaces・ros2/rcl_interfaces のファイルをそのまま入れた (Apache-2.0、NOTICE)。
 //! 探し先 (conf の msg_paths、AMENT_PREFIX_PATH) にファイルがあれば、そちらが先。
 
@@ -16,8 +17,12 @@ pub const BUNDLED: &[(&str, &str)] = &[
     ("geometry_msgs/msg/TransformStamped", include_str!("../ros2_msgs/geometry_msgs/msg/TransformStamped.msg")),
     ("geometry_msgs/msg/Twist", include_str!("../ros2_msgs/geometry_msgs/msg/Twist.msg")),
     ("geometry_msgs/msg/Vector3", include_str!("../ros2_msgs/geometry_msgs/msg/Vector3.msg")),
+    ("sensor_msgs/msg/CompressedImage", include_str!("../ros2_msgs/sensor_msgs/msg/CompressedImage.msg")),
+    ("sensor_msgs/msg/Image", include_str!("../ros2_msgs/sensor_msgs/msg/Image.msg")),
     ("sensor_msgs/msg/Imu", include_str!("../ros2_msgs/sensor_msgs/msg/Imu.msg")),
     ("sensor_msgs/msg/LaserScan", include_str!("../ros2_msgs/sensor_msgs/msg/LaserScan.msg")),
+    ("sensor_msgs/msg/PointCloud2", include_str!("../ros2_msgs/sensor_msgs/msg/PointCloud2.msg")),
+    ("sensor_msgs/msg/PointField", include_str!("../ros2_msgs/sensor_msgs/msg/PointField.msg")),
     ("sensor_msgs/msg/Range", include_str!("../ros2_msgs/sensor_msgs/msg/Range.msg")),
     ("std_msgs/msg/Bool", include_str!("../ros2_msgs/std_msgs/msg/Bool.msg")),
     ("std_msgs/msg/Float32", include_str!("../ros2_msgs/std_msgs/msg/Float32.msg")),

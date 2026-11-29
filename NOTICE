@@ -12,7 +12,7 @@ messages on machines without ROS 2 (docs/spec/ros2-broker.md 7.1 of OpenJUIZ/jui
   from https://github.com/ros2/rcl_interfaces (branch jazzy)
 - std_msgs/msg/{Header,String,Bool,Int32,Int64,Float32,Float64}.msg,
   geometry_msgs/msg/{Point,Vector3,Quaternion,Pose,Twist,PoseStamped,Transform,TransformStamped}.msg,
-  sensor_msgs/msg/{Imu,LaserScan,Range}.msg
+  sensor_msgs/msg/{Imu,LaserScan,Range,Image,CompressedImage,PointCloud2,PointField}.msg
   from https://github.com/ros2/common_interfaces (branch jazzy)
 
 These files are licensed under the Apache License, Version 2.0
