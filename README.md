@@ -67,7 +67,7 @@ scripts/check-install.sh dist/juiz_broker-ros2-*.tar.gz target/debug   # juiz br
 
 テストはブローカー共通のスイート(juiz の `brokers/broker_suite`)を git の依存で使い、juiz コマンドと例のプラグインを相手にします。`scripts/test.sh` は `juiz-rev.txt` の rev の juiz を `.juiz/` に取ってきて、このリポジトリと同じ `target/debug` にビルドします(手元の juiz を使うときは `JUIZ_SRC=../juiz scripts/test.sh`)。juiz の rev を変えるときは、`Cargo.toml` の 3 か所の `rev` と `juiz-rev.txt` をそろえてください。テストとスクリプトは `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST` にして、同じ網のほかの DDS を拾わないようにします。
 
-rustorb-dds と rustorb-dds-ros2 は、rustorb-dds-ros2 が crates.io に出るまで同じ rev の git の依存です。
+rustorb-dds と rustorb-dds-ros2 は crates.io の同じ版(今は 0.4.0)にそろえます。
 
 ## 公開
 
