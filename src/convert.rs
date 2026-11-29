@@ -12,7 +12,7 @@ use juiz_types::DataType;
 use rustorb_dds_ros2::library::{BaseType, FieldType};
 use rustorb_dds_ros2::msg::{ArraySpec, Primitive};
 use rustorb_dds_ros2::{MessageType, Value as RosValue};
-use serde_json::{Map, Number, Value};
+use serde_json::{Map, Value};
 
 use crate::type_map::TypeMap;
 
@@ -91,7 +91,8 @@ fn to_ros_element(v: &Value, base: &BaseType, maps: &TypeMap, path: &str) -> Res
     match base {
         BaseType::Primitive(Primitive::Bool) => v.as_bool().map(RosValue::Bool).ok_or_else(|| bad("a bool")),
         BaseType::Primitive(Primitive::Float32 | Primitive::Float64) => {
-            v.as_f64().map(RosValue::Float).ok_or_else(|| bad("a float"))
+            // "NaN"・"Infinity"・"-Infinity" も受け付ける (datatype.md §4)
+            juiz_types::float_of_value(v).map(RosValue::Float).ok_or_else(|| bad("a float"))
         }
         BaseType::Primitive(p) => match v {
             Value::Number(n) if n.is_i64() => Ok(RosValue::Int(n.as_i64().unwrap())),
@@ -187,11 +188,8 @@ fn from_ros_element(v: &RosValue, base: &BaseType, t: &DataType, maps: &TypeMap,
             // uint64 の 2^63 以上は juiz の long に入らない (datatype.md §25.1)
             Err(_) => Err(format!("{}: {u} is out of the range of a long", at(path))),
         },
-        RosValue::Float(f) => match Number::from_f64(*f) {
-            // float の Topic でも JSON の数は整数を許す (datatype.md §4)。NaN・Infinity は辞書に入らない
-            Some(n) => Ok(Value::Number(n)),
-            None => Err(format!("{}: {f} can not be a juiz value (NaN and infinity are not allowed)", at(path))),
-        },
+        // NaN・無限大は "NaN"・"Infinity"・"-Infinity" にする (datatype.md §4)
+        RosValue::Float(f) => Ok(juiz_types::float_to_value(*f)),
         RosValue::String(s) => Ok(Value::String(s.clone())),
         other => Ok(generic(other)),
     }
@@ -203,7 +201,7 @@ fn generic(v: &RosValue) -> Value {
         RosValue::Bool(b) => Value::Bool(*b),
         RosValue::Int(i) => Value::from(*i),
         RosValue::UInt(u) => Value::from(*u),
-        RosValue::Float(f) => Number::from_f64(*f).map(Value::Number).unwrap_or(Value::Null),
+        RosValue::Float(f) => juiz_types::float_to_value(*f),
         RosValue::String(s) => Value::String(s.clone()),
         RosValue::Bytes(b) => Value::String(b64().encode(b)),
         RosValue::List(l) => Value::Array(l.iter().map(generic).collect()),
@@ -298,14 +296,21 @@ mod tests {
         assert!(to_ros(&json!({"b": 1}), &m, &maps).is_err());
         assert!(to_ros(&json!({"blob": "!!"}), &m, &maps).is_err());
         assert!(to_ros(&json!(3), &m, &maps).is_err());
-        // NaN・2^63 以上は juiz の値にならない
+        // NaN・無限大は文字列で往復する。2^63 以上は juiz の値にならない
         let t = DataType::Record(
             juiz_types::RecordType::new("a", "B")
                 .field(juiz_types::RecordField::new("f", DataType::Float))
                 .field(juiz_types::RecordField::new("u64", DataType::Long)),
         );
         let nan = RosValue::Struct(vec![("f".into(), RosValue::Float(f64::NAN))]);
-        assert!(from_ros(&nan, &m, &t, &maps).unwrap_err().contains("NaN"));
+        assert_eq!(from_ros(&nan, &m, &t, &maps).unwrap(), json!({"f": "NaN"}));
+        for (f, s) in [(f64::INFINITY, "Infinity"), (f64::NEG_INFINITY, "-Infinity")] {
+            let inf = RosValue::Struct(vec![("f".into(), RosValue::Float(f))]);
+            assert_eq!(from_ros(&inf, &m, &t, &maps).unwrap(), json!({"f": s}));
+        }
+        let v = to_ros(&json!({"f": "-Infinity"}), &m, &maps).unwrap();
+        assert!(matches!(&v, RosValue::Struct(f) if f.iter().any(|(k, x)| k == "f" && matches!(x, RosValue::Float(x) if *x == f64::NEG_INFINITY))));
+        assert!(to_ros(&json!({"f": "inf"}), &m, &maps).is_err());
         let big = RosValue::Struct(vec![("u64".into(), RosValue::UInt(u64::MAX))]);
         assert!(from_ros(&big, &m, &t, &maps).unwrap_err().contains("range"));
     }
