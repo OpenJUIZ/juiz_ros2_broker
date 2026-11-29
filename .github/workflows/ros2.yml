@@ -39,7 +39,7 @@ jobs:
           apt-get install -y -qq --no-install-recommends curl git ca-certificates build-essential python3-dev \
             python3-colcon-common-extensions \
             ros-jazzy-demo-nodes-cpp ros-jazzy-rmw-fastrtps-cpp ros-jazzy-rmw-cyclonedds-cpp \
-            ros-jazzy-ros2node ros-jazzy-ros2topic ros-jazzy-ros2service ros-jazzy-rclpy ros-jazzy-geometry-msgs ros-jazzy-rosidl-default-generators
+            ros-jazzy-ros2node ros-jazzy-ros2topic ros-jazzy-ros2service ros-jazzy-rclpy ros-jazzy-geometry-msgs ros-jazzy-sensor-msgs ros-jazzy-rosidl-default-generators
 
       - uses: actions/checkout@v4
 
@@ -59,10 +59,28 @@ jobs:
           source /opt/ros/jazzy/setup.bash
           scripts/ros2-interop.sh
 
+      # 画像など大きなデータ (ros2-broker.md §7.10、juiz#672)。速さを測るので release でビルドする
+      - name: Build the image relay app
+        run: cargo build --release --example ros2_image_relay
+
+      - name: scripts/ros2-image-bench.sh
+        shell: bash
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          scripts/ros2-image-bench.sh
+          {
+            echo '### 画像・点群の往復 (rclpy → 中継 → rclpy)'
+            echo '```'
+            cat target/ros2-image-bench/bench.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Keep the logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: ros2-interop
-          path: target/ros2-interop
+          path: |
+            target/ros2-interop
+            target/ros2-image-bench
           if-no-files-found: ignore

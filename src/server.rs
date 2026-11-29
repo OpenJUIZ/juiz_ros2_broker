@@ -185,6 +185,8 @@ fn serve_request(request: Request<Frame>, host: ServerHost, replier: &CrudReplie
 
 impl ServerHandle for Server {
     const TOPICS: bool = true;
+    // 画像の Topic の値を本体で受け取る (broker-plugin-abi.md §16.11、ros2-broker.md §7.10)
+    const TOPIC_BODIES: bool = true;
 
     fn topic_imports(&self) -> Result<Vec<TopicDecl>, BrokerError> {
         Ok(self.topics.imports())

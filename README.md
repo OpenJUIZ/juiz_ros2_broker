@@ -151,6 +151,27 @@ juiz -s http://robot1:8000 idl import-ros2 --from-system -t acme_msgs/msg/Foo -o
 - ROS 2 Humble のノードには型記述サービスが無い(型ハッシュも載せない)ので、`msg_paths` か `AMENT_PREFIX_PATH` に .msg を置いてください。
 - ブローカーのノードも `~/get_type_description` で、出している・取り込んでいる Topic の ROS 2 の型(と .msg の文)を答えます(`type_description_service: false` で止められます)。
 
+### 画像(sensor_msgs/msg/Image)
+
+型 `image` の Topic(画像を返す Process が publish する Topic)は `sensor_msgs/msg/Image` で出ます。`type: sensor_msgs/msg/Image` の取り込みは型 `image` の Topic になり、`image` の引数の Process にそのまま届きます(仕様 §7.10)。画素は値に開かず、生バイトのまま運びます(juiz とブローカーの間は複製なし)。
+
+```yaml
+      topics:
+        - juiz: camera/image
+          direction: to_ros
+          frame_id: camera_optical       # header.frame_id(既定は空)
+          qos: { profile: sensor_data }
+        - ros_name: /camera/image_raw
+          juiz: image_in
+          direction: from_ros
+          type: sensor_msgs/msg/Image
+```
+
+- `bgr8`・`bgra8` などの BGR は RGB に並べ替えて届きます。`32FC1`(深度)・Bayer・YUV のように juiz の画像に無い形式は捨てます(最初の 1 回は warn)。
+- 取り込むと `header` は無くなります。`header` も要るとき、juiz に無い形式を受けるときは、対応表に `- ros: sensor_msgs/msg/Image` と `std_map: false` を書くと、レコード `ros2.sensor_msgs.msg.Image` で取り込みます。
+- `CompressedImage` と `PointCloud2` は今までどおりレコード(`data` は `bytes`)で運びます。開く・組み立てるのは Process で。
+- 画像を画像として渡すのは、それに対応した juiz(broker-plugin-abi.md §16.11)のときだけです。古い juiz では画像の Topic は出ず、取り込みはレコードになります。
+
 ROS 2 の標準メッセージのうち juiz_std に対応するもの(と std_msgs の基本型)の .msg は同梱しているので([ros2_msgs/](ros2_msgs/)、[NOTICE](NOTICE))、ROS 2 を入れていない機械でも出せます。ほかの ROS 2 の型を取り込むときは、ROS 2 の setup.bash を source した環境(`AMENT_PREFIX_PATH`)か、`msg_paths` に .msg を置いてください。
 
 自分で `System` を作る Rust のアプリケーションに組み込むときは、このクレートを git の依存で `default-features = false` にして、`setup()` の前に `juiz_core::register_builtin_cabi_broker(juiz_ros2_broker::broker_entry)` を呼んでください。
@@ -179,6 +200,9 @@ ROS 2 そのものと通じるかは、ros:jazzy のコンテナで確かめま�
 cargo build --example ros2_interop
 source /opt/ros/jazzy/setup.bash
 scripts/ros2-interop.sh        # Fast DDS と Cyclone DDS で ros2 topic echo / pub、demo の talker / listener、独自型、汎用の型
+
+cargo build --release --example ros2_image_relay
+scripts/ros2-image-bench.sh    # 画像・点群の確かめと、720p・4K の往復の時間 (rclpy の中継と比べる)
 ```
 
 juiz_msgs の読み取りライブラリの試験は ROS 2 なしでも走ります(本体の CI でも走らせています)。

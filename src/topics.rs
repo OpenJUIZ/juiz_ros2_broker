@@ -26,8 +26,9 @@ use juiz_idl::ros2::{
     export_ros2, import_message, std_ros_type, Ros2ExportOptions, Ros2ImportOptions, STD_MAP,
 };
 use juiz_sdk::broker_cabi::{
-    BrokerError, ServerHost, TopicDecl, TopicInfo, TopicPublisher, TopicSink, TopicSubscriber,
+    host_accepts_topic_bodies, BrokerError, ServerHost, TopicDecl, TopicInfo, TopicPublisher, TopicSink, TopicSubscriber,
 };
+use juiz_sdk::frame::BodyDesc;
 use juiz_sdk::log;
 use juiz_types::{read_value, DataType, TypeSchema};
 use rustorb_dds_ros2::{
@@ -37,6 +38,7 @@ use serde_json::Value;
 
 use crate::conf::{Direction, Export, Ros2Conf, TopicEntry};
 use crate::convert;
+use crate::image;
 use crate::participant::SharedParticipant;
 use crate::std_msgs;
 use crate::type_description::{self, FetchError};
@@ -118,7 +120,8 @@ struct Import {
     entry: TopicEntry,
     ros_name: String,
     message: MessageType,
-    /// juiz の型。汎用の型 (juiz_msgs/msg/Value) で取り込む Topic は None (型なし、§8.2)
+    /// juiz の型。汎用の型 (juiz_msgs/msg/Value) で取り込む Topic は None (型なし、§8.2)。
+    /// sensor_msgs/msg/Image を画像として取り込むときは DataType::Image (§7.10)
     juiz_type: Option<DataType>,
     schema: Option<Value>,
     qos: QosProfile,
@@ -140,6 +143,8 @@ struct Inner {
     conf: Ros2Conf,
     maps: TypeMap,
     system_uuid: String,
+    /// ホストが本体 (画像、broker-plugin-abi.md §16.11) を受け取れるか
+    host_bodies: bool,
     participant: Arc<SharedParticipant>,
     node: Node,
     library: Mutex<TypeLibrary>,
@@ -186,6 +191,7 @@ impl TopicLayer {
         let conf = Ros2Conf::from_manifest(manifest)?;
         let maps = TypeMap::load(&conf.type_maps)?;
         let system_uuid = manifest.get("system_uuid").and_then(Value::as_str).unwrap_or_default().to_owned();
+        let host_bodies = host_accepts_topic_bodies(manifest);
         let node_name = conf.node_name.clone().unwrap_or_else(|| default_node_name(instance));
         let node = participant
             .ros()
@@ -236,6 +242,7 @@ impl TopicLayer {
             conf,
             maps,
             system_uuid,
+            host_bodies,
             participant,
             node,
             library: Mutex::new(library),
@@ -465,8 +472,26 @@ impl Inner {
             }
             library.message(ros_type).map_err(|e| format!("{e}"))?
         };
+        let as_image = ros_type == image::IMAGE && !self.maps.no_std_map.contains(image::IMAGE);
+        if as_image && !self.host_bodies && self.once.first(&format!("old-host:{ros_name}")) {
+            log::info!(
+                "juiz_ros2_broker: this juiz does not take images from brokers (broker-plugin-abi.md §16.11); \
+                 '{ros_name}' is taken in as the record ros2.sensor_msgs.msg.Image. Update juiz to take it in as an image"
+            );
+        }
         let i = if ros_type == std_msgs::VALUE {
             Import { entry: entry.clone(), ros_name: ros_name.to_owned(), message, juiz_type: None, schema: None, qos }
+        } else if as_image && self.host_bodies {
+            // 画像として取り込む (§7.10)。header は捨てる。record のまま取り込むには対応表で std_map: false
+            let schema = TypeSchema::from_data_type(&DataType::Image).map_err(|e| e.to_string())?;
+            Import {
+                entry: entry.clone(),
+                ros_name: ros_name.to_owned(),
+                message,
+                juiz_type: Some(DataType::Image),
+                schema: Some(serde_json::to_value(schema).map_err(|e| e.to_string())?),
+                qos,
+            }
         } else {
             let juiz_type = match self.maps.ros_to_juiz.get(ros_type) {
                 Some(j) => match juiz_std_type(j) {
@@ -603,7 +628,16 @@ impl Inner {
             .is_some_and(|t| crate::type_map::full_ros_type(t) == std_msgs::VALUE);
         let generic_value = this.conf.generic_value;
         let (message, generic) = match &juiz_type {
-            Some(DataType::Image) => return not_exported("image topics are not supported yet", false),
+            // 画像の Topic は sensor_msgs/msg/Image (§7.10)。値は本体で来る (write_body)
+            Some(DataType::Image) => match entry.and_then(|e| e.ros_type.as_deref()).map(crate::type_map::full_ros_type) {
+                Some(t) if t != image::IMAGE => {
+                    return not_exported(&format!("an image topic is sent only as {}, not as {t}", image::IMAGE), true)
+                }
+                _ => match this.library.lock().unwrap_or_else(|e| e.into_inner()).message(image::IMAGE) {
+                    Ok(m) => (m, None),
+                    Err(e) => return not_exported(&e.to_string(), true),
+                },
+            },
             t if forced => match value_message() {
                 Ok(m) => (m, generic_of(t.as_ref())),
                 Err(e) => return not_exported(&e.to_string(), true),
@@ -678,6 +712,7 @@ impl Inner {
             inner: this.clone(),
             juiz_name: topic.name,
             ros_name,
+            frame_id: entry.map(|e| e.frame_id.clone()).unwrap_or_default(),
             juiz_type,
             generic,
             publisher,
@@ -889,6 +924,22 @@ fn take_loop(
                     }
                 }
             }
+            // 画像 (§7.10) は本体で渡す
+            if matches!(i.juiz_type, Some(DataType::Image)) {
+                let r = i.message.from_data(&data).map_err(|e| e.to_string()).and_then(|v| {
+                    let (desc, body) = image::from_ros(&v)?;
+                    sink.deliver_body(&desc, &body).map_err(|e| format!("the host refused it: {e}"))
+                });
+                if let Err(e) = r {
+                    if !warned_value {
+                        warned_value = true;
+                        log::warn!("juiz_ros2_broker: an image of the ROS 2 topic '{}' is dropped: {e}", i.ros_name);
+                    } else {
+                        log::debug!("juiz_ros2_broker: an image of the ROS 2 topic '{}' is dropped: {e}", i.ros_name);
+                    }
+                }
+                continue;
+            }
             let value = i.message.from_data(&data).map_err(|e| e.to_string()).and_then(|v| match &i.juiz_type {
                 None => generic_to_msgpack(&v),
                 Some(t) => convert::from_ros(&v, &i.message, t, &inner.maps)
@@ -1001,6 +1052,8 @@ pub struct Publisher {
     juiz_type: Option<DataType>,
     /// 汎用の型で出すとき (§8.2)
     generic: Option<GenericMeta>,
+    /// 画像の Topic の header.frame_id (§7.10)
+    frame_id: String,
     publisher: RosPublisher,
     warned_value: AtomicBool,
     warned_qos: AtomicBool,
@@ -1026,6 +1079,7 @@ fn generic_value(meta: &GenericMeta, msgpack: &[u8]) -> RosValue {
 impl TopicPublisher for Publisher {
     fn write(&self, value: &[u8]) -> Result<(), BrokerError> {
         let r = match (&self.generic, &self.juiz_type) {
+            (_, Some(DataType::Image)) => Err("an image topic takes images, not values".to_owned()),
             (Some(meta), _) => self.publisher.publish(&generic_value(meta, value)).map_err(|e| e.to_string()),
             (None, Some(t)) => rmp_serde::from_slice::<Value>(value)
                 .map_err(|e| format!("not MessagePack ({e})"))
@@ -1034,6 +1088,25 @@ impl TopicPublisher for Publisher {
                 .and_then(|v| self.publisher.publish(&v).map_err(|e| e.to_string())),
             (None, None) => Err("the topic has no type".to_owned()),
         };
+        self.done(r);
+        Ok(())
+    }
+
+    /// 画像 (§7.10)。本体を sensor_msgs/msg/Image にして書く
+    fn write_body(&self, desc: &BodyDesc, body: &[u8]) -> Result<(), BrokerError> {
+        let r = match &self.juiz_type {
+            Some(DataType::Image) => image::to_ros(desc, body, &self.frame_id)
+                .and_then(|v| self.publisher.publish(&v).map_err(|e| e.to_string())),
+            _ => Err("the topic is not an image topic".to_owned()),
+        };
+        self.done(r);
+        Ok(())
+    }
+}
+
+impl Publisher {
+    /// 書いた結果のログと QoS の確かめ
+    fn done(&self, r: Result<(), String>) {
         if let Err(e) = r {
             // 送れない値があっても送り手を止めない (§7.3)。最初の 1 回は warn、以後は debug
             if !self.warned_value.swap(true, Ordering::Relaxed) {
@@ -1055,7 +1128,6 @@ impl TopicPublisher for Publisher {
                 self.ros_name
             );
         }
-        Ok(())
     }
 }
 
