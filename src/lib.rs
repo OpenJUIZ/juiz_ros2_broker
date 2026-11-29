@@ -1,11 +1,13 @@
 //! ROS 2 ブローカー (OpenJUIZ/juiz の docs/spec/ros2-broker.md)
 //!
-//! DDS は rustorb-dds。役目は 2 つあり、この版 (Step 3、OpenJUIZ/juiz#668) は 1 つ目だけを持つ。
+//! DDS は rustorb-dds。役目は 2 つある。
 //!
 //! 1. juiz 同士の通り道 (§4): CRUD のフレーム (docs/spec/large-data.md §3、先頭は "JZF1") を 1 つ丸ごと
 //!    DDS-RPC の要求に載せ、応答のフレームを 1 つ受け取る。トピックは `juiz/v1/<instance>/crud_Request` と
 //!    `_Reply`、型は `juiz::v1::Frame { sequence<octet> data; }`。ROS 2 の道具には見えない。
-//! 2. ROS 2 の Topic の層 (§5〜§9): Step 4 (#669) で足す。
+//! 2. ROS 2 の Topic の層 (§5〜§9、Step 4 #669): broker-plugin-abi.md §16 の Topic の口で、juiz の型付きの Topic を
+//!    ROS 2 の topic `rt/<ns>/<topic>` として書き、conf の `ros2.topics` に並べた ROS 2 の topic を juiz の Topic に
+//!    届ける。ブローカーは ROS 2 のノード 1 つとして見える ([`topics`])。
 //!
 //! ブローカーのプラグインの C ABI (docs/spec/broker-plugin-abi.md) で作る。フレームを作る・読む、自分宛ての ID の
 //! 書き換え、`CRUDBroker` への振り分け、エラー応答はホスト (juiz_core) がし、ここはフレームのバイト列を DDS で
@@ -21,10 +23,15 @@ use juiz_sdk::broker_cabi::{BrokerError, BrokerPlugin, ServerHost};
 use serde_json::Value;
 
 mod client;
+mod conf;
+mod convert;
 mod frame;
 mod name;
 mod participant;
 mod server;
+mod std_msgs;
+mod topics;
+mod type_map;
 
 pub use name::BrokerName;
 

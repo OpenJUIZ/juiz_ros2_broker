@@ -26,6 +26,10 @@ impl SharedParticipant {
         self.ros.participant()
     }
 
+    pub fn ros(&self) -> &RosParticipant {
+        &self.ros
+    }
+
     pub fn domain_id(&self) -> u32 {
         self.domain_id
     }

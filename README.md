@@ -1,13 +1,13 @@
 # juiz_ros2_broker
 
-[JUIZ](https://github.com/OpenJUIZ/juiz) の ROS 2 ブローカーです。DDS([rustorb-dds](https://github.com/rustorb/rustorb-dds)、純 Rust)で、別プロセス・別ホストの juiz を呼び出します。ROS 2 を入れずにビルド・実行できます。
+[JUIZ](https://github.com/OpenJUIZ/juiz) の ROS 2 ブローカーです。DDS([rustorb-dds](https://github.com/rustorb/rustorb-dds)、純 Rust)で、別プロセス・別ホストの juiz を呼び出し、juiz の Topic を ROS 2 の topic として出し入れします。ROS 2 を入れずにビルド・実行でき、ROS 2 の側は既定の rmw(Fast DDS・Cyclone DDS)のままで通じます。
 
 仕様は juiz の [docs/spec/ros2-broker.md](https://github.com/OpenJUIZ/juiz/blob/main/docs/spec/ros2-broker.md) です。ブローカーは 2 つの役目を持ちます。
 
 | 役目 | 中身 | この版 |
 |---|---|---|
 | juiz 同士の通り道(§4) | CRUD のフレームを DDS-RPC で運ぶ。ROS 2 の道具からは見えない | あり |
-| ROS 2 の Topic の層(§5〜§9) | juiz の Topic を ROS 2 の topic として出し、ROS 2 の topic を juiz の Topic として取り込む | まだ(OpenJUIZ/juiz#669) |
+| ROS 2 の Topic の層(§5〜§9) | juiz の Topic を ROS 2 の topic として出し、ROS 2 の topic を juiz の Topic として取り込む | あり(画像・汎用の型・型記述サービスはまだ) |
 
 ブローカーのプラグインの C ABI([docs/spec/broker-plugin-abi.md](https://github.com/OpenJUIZ/juiz/blob/main/docs/spec/broker-plugin-abi.md))で作ってあるので、読み込む juiz と違う rustc・違う版でビルドしたものでも使えます(ブローカーの ABI の版が同じなら)。
 
@@ -47,6 +47,63 @@ brokers:
 - 相手の IP アドレスは取れないので、`requesting_host_addr` は付きません。
 - DDS Security は使いません。信頼できるネットワークの中で使ってください。
 
+### ROS 2 の topic として出す・取り込む
+
+サーバー(`brokers`)の項目の `ros2:` で決めます。何も書かなければ、その System の Process が publish する **型付きの** Topic が全部、同じ名前の ROS 2 の topic(`/<Topic の名前>`)として出ます。ブローカーは ROS 2 のノード(既定の名前 `juiz_<instance>`)として `ros2 node list` に出ます。
+
+```yaml
+brokers:
+  - type_name: ros2
+    name: robot1:0
+    ros2:
+      export: typed              # typed(既定、型付きの Topic を全部)/ listed(topics に書いたものだけ)/ none
+      ros_namespace: /           # 出す topic の ROS 名の頭
+      node_name: juiz_robot1
+      msg_paths: [./msg]         # .msg を探す場所(conf からの相対)。この後 AMENT_PREFIX_PATH の share、同梱の標準メッセージ
+      type_maps: [./ros2_types.yaml]  # 型の対応表
+      qos: { profile: default }  # default / sensor_data / system_default …、reliability・durability・history・depth で上書き
+      from_juiz: false           # ほかの juiz が出した ROS 2 の topic も取り込む
+      topics:
+        - juiz: cmd_vel                       # juiz の Topic の名前
+          direction: to_ros                   # to_ros / from_ros / both / none
+          ros_name: /turtle1/cmd_vel
+        - ros_name: /scan                     # 取り込むときは ros_name と type が要る
+          direction: from_ros
+          type: sensor_msgs/msg/LaserScan
+          qos: { profile: sensor_data }
+        - ros_name: /map
+          juiz: map
+          direction: from_ros
+          type: nav_msgs/msg/OccupancyGrid
+          qos: { durability: transient_local, depth: 1 }
+```
+
+型の対応(仕様 §7):
+
+| juiz の Topic の型 | ROS 2 の型 |
+|---|---|
+| `boolean` / `int` / `long` / `float` / `double` / `string`・enum | `std_msgs/msg/Bool` / `Int32` / `Int64` / `Float32` / `Float64` / `String`(値は `data`) |
+| juiz_std の型(`juiz_std.geometry.Twist` など、datatype.md §25.2 の表) | ROS 2 の標準メッセージ(`geometry_msgs/msg/Twist` など)。両向き |
+| 取り込んだ ROS 2 の型(`ros2.<pkg>.msg.<Name>`) | `<pkg>/msg/<Name>` |
+| 独自の型 `acme.robot.Foo` | `acme_robot_msgs/msg/Foo`(フィールド名で対応。ROS 2 側の .msg は `juiz_idl::ros2::export_ros2` と同じ規則で作る) |
+| 型なし・`any`・`map` を含む型・`image` | 出さない |
+
+- 取り込んだ ROS 2 の topic は juiz の Topic になり、型が `juiz type list` などに出ます(型は `juiz idl import-ros2` と同じ指紋なので、取り込んだ .jidl の型の引数を持つ Process をそのままつなげます)。
+- 二重配送しないように、ROS 2 に書くのは値を作った System だけで、juiz の書いた ROS 2 の topic(書き手の USER_DATA に `juiz=<UUID>;`)は既定で取り込みません。`direction: both` で自分の書いたものを受け直すこともありません。
+- 対応表(`type_maps`)の形は仕様 §7.4 です。
+
+```yaml
+format: 1
+types:
+  - juiz: robot.geometry.Pose2D
+    ros: geometry_msgs/msg/Pose2D
+    fields: { theta: theta }     # juiz のフィールド名: ROS のフィールド名
+  - ros: geometry_msgs/msg/Twist
+    std_map: false               # 既定の juiz_std への置き換えをやめる
+```
+
+ROS 2 の標準メッセージのうち juiz_std に対応するもの(と std_msgs の基本型)の .msg は同梱しているので([ros2_msgs/](ros2_msgs/)、[NOTICE](NOTICE))、ROS 2 を入れていない機械でも出せます。ほかの ROS 2 の型を取り込むときは、ROS 2 の setup.bash を source した環境(`AMENT_PREFIX_PATH`)か、`msg_paths` に .msg を置いてください。
+
 自分で `System` を作る Rust のアプリケーションに組み込むときは、このクレートを git の依存で `default-features = false` にして、`setup()` の前に `juiz_core::register_builtin_cabi_broker(juiz_ros2_broker::broker_entry)` を呼んでください。
 
 conf の `plugins.broker_factories.juiz_ros2_broker` でライブラリ(`libjuiz_ros2_broker.so` など)のあるディレクトリを書いて読むこともできます(組み込みより優先されます)。
@@ -65,9 +122,17 @@ scripts/build-juiz.sh                  # 確かめの相手の juiz をビルド
 scripts/check-install.sh dist/juiz_broker-ros2-*.tar.gz target/debug   # juiz broker install で入れて使えるか
 ```
 
-テストはブローカー共通のスイート(juiz の `brokers/broker_suite`)を git の依存で使い、juiz コマンドと例のプラグインを相手にします。`scripts/test.sh` は `juiz-rev.txt` の rev の juiz を `.juiz/` に取ってきて、このリポジトリと同じ `target/debug` にビルドします(手元の juiz を使うときは `JUIZ_SRC=../juiz scripts/test.sh`)。juiz の rev を変えるときは、`Cargo.toml` の 3 か所の `rev` と `juiz-rev.txt` をそろえてください。テストとスクリプトは `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST` にして、同じ網のほかの DDS を拾わないようにします。
+テストはブローカー共通のスイート(juiz の `brokers/broker_suite`)を git の依存で使い、juiz コマンドと例のプラグインを相手にします。`scripts/test.sh` は `juiz-rev.txt` の rev の juiz を `.juiz/` に取ってきて、このリポジトリと同じ `target/debug` にビルドします(手元の juiz を使うときは `JUIZ_SRC=../juiz scripts/test.sh`)。juiz の rev を変えるときは、`Cargo.toml` の 5 か所の `rev` と `juiz-rev.txt` をそろえてください。テストとスクリプトは `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST` にして、同じ網のほかの DDS を拾わないようにします。
 
-rustorb-dds と rustorb-dds-ros2 は crates.io の同じ版(今は 0.4.0)にそろえます。
+ROS 2 そのものと通じるかは、ros:jazzy のコンテナで確かめます([ros2.yml](.github/workflows/ros2.yml))。手元でも、ROS 2 Jazzy を source して次で走らせられます。
+
+```sh
+cargo build --example ros2_interop
+source /opt/ros/jazzy/setup.bash
+scripts/ros2-interop.sh        # Fast DDS と Cyclone DDS で ros2 topic echo / pub、demo の talker / listener、独自型
+```
+
+rustorb-dds と rustorb-dds-ros2 は crates.io の同じ版(今は 0.4.0)にそろえます。juiz_types・juiz_idl も juiz の git の依存で、rev は juiz_sdk と同じにします(`juiz_idl::ros2::export_ros2` が crates.io に出るまで)。
 
 ## 公開
 

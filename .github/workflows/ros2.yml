@@ -1,0 +1,67 @@
+name: ROS 2
+
+# ROS 2 そのもの (Jazzy、ros:jazzy の docker イメージ) と ROS 2 の Topic の層が両向きに通じることを確かめる
+# (scripts/ros2-interop.sh、ros2-broker.md §5.6・§11)。Fast DDS (既定の rmw) と Cyclone DDS の両方。
+# 時間がかかるので、本体の CI (ci.yml) とは別のジョブにし、PR では関係するファイルを変えたときだけ走らせる。
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - "src/**"
+      - "examples/**"
+      - "ros2_msgs/**"
+      - "scripts/ros2-interop.sh"
+      - ".github/workflows/ros2.yml"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "juiz-rev.txt"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  interop:
+    name: ROS 2 Jazzy (Fast DDS, Cyclone DDS)
+    runs-on: ubuntu-24.04
+    container: ros:jazzy
+    steps:
+      # juiz_core (テストのアプリが使う) は既定の feature で libpython にリンクするので python3-dev を入れる
+      - name: Install packages
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends curl git ca-certificates build-essential python3-dev \
+            python3-colcon-common-extensions \
+            ros-jazzy-demo-nodes-cpp ros-jazzy-rmw-fastrtps-cpp ros-jazzy-rmw-cyclonedds-cpp \
+            ros-jazzy-ros2node ros-jazzy-ros2topic ros-jazzy-geometry-msgs ros-jazzy-rosidl-default-generators
+
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ros2-jazzy-${{ hashFiles('juiz-rev.txt') }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build the test app
+        run: cargo build --example ros2_interop
+
+      - name: scripts/ros2-interop.sh
+        shell: bash
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          scripts/ros2-interop.sh
+
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ros2-interop
+          path: target/ros2-interop
+          if-no-files-found: ignore
