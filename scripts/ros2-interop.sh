@@ -12,6 +12,8 @@
 #   geometry_msgs/msg/Twist)、/status (独自型 acme.robot.Status → acme_robot_msgs/msg/Status。.msg を書き出して
 #   colcon でビルドしたパッケージで読む)。demo_nodes_cpp の listener で /chatter
 # - ROS → juiz: ros2 topic pub で /ros_chatter・/ros_twist・/ros_status、demo_nodes_cpp の talker で /ros_chatter
+# - 汎用の型 (§8): 型の無い /untyped が juiz_msgs/msg/Value で出て、Python の juiz_value で読める。/juiz/get_schema に
+#   ros2 service call と juiz_value.get_schema で答える。juiz_value.encode で書いた /ros_generic が juiz に届く
 # - ノードとして見える (ros2 node list、ros2 topic info -v のノード名)。独自型の型ハッシュ (RIHS01) が、ROS 2 で
 #   ビルドした型のものと同じ
 # - 書き手の USER_DATA の juiz=<uuid>; (§9.2) を ROS 2 の rmw が気にしない (上の echo・listener が受け取れること)
@@ -52,10 +54,14 @@ mkdir -p "$OUT/ws/src"
   done
 } | tee "$OUT/versions.txt"
 
-# 独自型の .msg を書き出し、ROS 2 のパッケージとしてビルドする (Step 5 の juiz idl export-ros2 の代わり)
-log "writing and building acme_robot_msgs"
+# 独自型のパッケージを juiz idl export-ros2 と同じ道で書き出し、juiz_msgs (汎用の型と読み取りライブラリ) と一緒にビルドする
+log "writing acme_robot_msgs, building it and juiz_msgs"
 "$BIN" write-msgs "$OUT/ws/src" || exit 1
+cp -r "$ROOT/ros2/juiz_msgs" "$OUT/ws/src/"
 (cd "$OUT/ws" && colcon build --event-handlers console_direct+ >"$OUT/colcon.log" 2>&1) || { cat "$OUT/colcon.log"; exit 1; }
+# juiz_msgs の C++ の読み取りライブラリの試験 (test_juiz_value)
+(cd "$OUT/ws" && colcon test --packages-select juiz_msgs >"$OUT/colcon-test.log" 2>&1 && colcon test-result --verbose >>"$OUT/colcon-test.log" 2>&1) \
+  || { cat "$OUT/colcon-test.log"; exit 1; }
 # ROS 2 の setup.bash は未定義の変数を読むので、source の間だけ set -u をやめる
 set +u
 # shellcheck disable=SC1091
@@ -110,13 +116,27 @@ pub_and_wait() { # topic type value juiz_log text...
   return $ok
 }
 
+pub_generic() { # dir
+  local dir=$1
+  timeout 60 python3 "$ROOT/scripts/ros2-value-check.py" pub >"$dir/value_pub.log" 2>&1 &
+  local pub=$! ok=0
+  wait_for "$dir/juiz.log" 'RECV ros_generic {"from":"ros","n":7}' || ok=1
+  kill "$pub" 2>/dev/null
+  wait "$pub" 2>/dev/null
+  return $ok
+}
+
 same_type_hash() { # topic dir
   local topic=$1 dir=$2
   # 読み手 (ROS 2 でビルドした型) を立てて、書き手 (juiz) と読み手の型ハッシュを比べる
-  timeout 20 ros2 topic echo "$topic" acme_robot_msgs/msg/Status >/dev/null 2>&1 &
-  local echo_pid=$!
-  sleep 5
-  ros2 topic info -v --no-daemon "$topic" >"$dir/info_status.log" 2>&1
+  # 読み手が見えるまでの時間は rmw と機械で違う (Fast DDS では 5 秒で見えないことがある) ので、決め打ちで待たずに見えるまで聞き直す
+  timeout 60 ros2 topic echo "$topic" acme_robot_msgs/msg/Status >/dev/null 2>&1 &
+  local echo_pid=$! i
+  for ((i = 0; i < 25; i++)); do
+    sleep 2
+    ros2 topic info -v --no-daemon "$topic" >"$dir/info_status.log" 2>&1
+    grep -q 'Endpoint type: SUBSCRIPTION' "$dir/info_status.log" && break
+  done
   kill "$echo_pid" 2>/dev/null
   wait "$echo_pid" 2>/dev/null
   cat "$dir/info_status.log"
@@ -151,6 +171,15 @@ for rmw in "${RMW_LIST[@]}"; do
   check "$rmw: echo /status (own type)" echo_once /status acme_robot_msgs/msg/Status "$dir/echo_status.log" \
     "name: juiz" "mode: RUN" "speed: 2.0" "total: 1099511627776" "- 3.5"
   check "$rmw: type hash of the own type" same_type_hash /status "$dir"
+  check "$rmw: echo /untyped (juiz_msgs/msg/Value)" echo_once /untyped juiz_msgs/msg/Value "$dir/echo_untyped.log" \
+    "encoding: msgpack"
+  check "$rmw: juiz_value reads /untyped and /juiz/get_schema" bash -c \
+    "timeout 60 python3 '$ROOT/scripts/ros2-value-check.py' read >'$dir/value_read.log' 2>&1; cat '$dir/value_read.log'; \
+     grep -qF '\"tags\": [\"juiz\", \"generic\"]' '$dir/value_read.log' && grep -q 'SCHEMA acme.robot.Status@sha256:' '$dir/value_read.log' \
+     && grep -q 'UNKNOWN None' '$dir/value_read.log'"
+  check "$rmw: ros2 service call /juiz/get_schema" bash -c \
+    "timeout $TIMEOUT ros2 service call /juiz/get_schema juiz_msgs/srv/GetSchema '{type_name: acme.robot.Status}' >'$dir/get_schema.log' 2>&1; \
+     cat '$dir/get_schema.log'; grep -q \"identifier='acme.robot.Status@sha256:\" '$dir/get_schema.log'"
   check "$rmw: demo listener <- /chatter" bash -c \
     "timeout 15 ros2 run demo_nodes_cpp listener >'$dir/listener.log' 2>&1; grep -q 'I heard: \[juiz says' '$dir/listener.log'"
 
@@ -162,6 +191,7 @@ for rmw in "${RMW_LIST[@]}"; do
   check "$rmw: pub /ros_status (own type)" pub_and_wait /ros_status acme_robot_msgs/msg/Status \
     "{name: ros, count: 3, mode: RUN, wheels: [{speed: 1.5}], limit: [2.5], blob: [1, 2]}" \
     "$dir/juiz.log" 'RECV ros_status' '"name":"ros"' '"limit":[2.5]' '"blob":"AQI="' '"wheels":[{"speed":1.5}]'
+  check "$rmw: juiz_value -> /ros_generic" pub_generic "$dir"
   check "$rmw: demo talker -> /ros_chatter" bash -c \
     "timeout 10 ros2 run demo_nodes_cpp talker --ros-args -r chatter:=ros_chatter >'$dir/talker.log' 2>&1; grep -q 'RECV ros_chatter {\"data\":\"Hello World: ' '$dir/juiz.log'"
 

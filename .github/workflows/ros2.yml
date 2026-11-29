@@ -11,7 +11,8 @@ on:
       - "src/**"
       - "examples/**"
       - "ros2_msgs/**"
-      - "scripts/ros2-interop.sh"
+      - "ros2/**"
+      - "scripts/ros2-*"
       - ".github/workflows/ros2.yml"
       - "Cargo.toml"
       - "Cargo.lock"
@@ -38,7 +39,7 @@ jobs:
           apt-get install -y -qq --no-install-recommends curl git ca-certificates build-essential python3-dev \
             python3-colcon-common-extensions \
             ros-jazzy-demo-nodes-cpp ros-jazzy-rmw-fastrtps-cpp ros-jazzy-rmw-cyclonedds-cpp \
-            ros-jazzy-ros2node ros-jazzy-ros2topic ros-jazzy-geometry-msgs ros-jazzy-rosidl-default-generators
+            ros-jazzy-ros2node ros-jazzy-ros2topic ros-jazzy-ros2service ros-jazzy-rclpy ros-jazzy-geometry-msgs ros-jazzy-rosidl-default-generators
 
       - uses: actions/checkout@v4
 

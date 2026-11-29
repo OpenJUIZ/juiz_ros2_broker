@@ -28,6 +28,7 @@ mod convert;
 mod frame;
 mod name;
 mod participant;
+pub mod schema_service;
 mod server;
 mod std_msgs;
 mod topics;

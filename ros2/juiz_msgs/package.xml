@@ -1,0 +1,26 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>juiz_msgs</name>
+  <version>0.1.0</version>
+  <description>
+    The generic message type of juiz (juiz_msgs/msg/Value), the service to get the schema of a juiz type
+    (juiz_msgs/srv/GetSchema), and small libraries to read Value: juiz_value (Python) and juiz_msgs/value.hpp (C++).
+    juiz_ros2_broker writes juiz topics of no type as Value (docs/spec/ros2-broker.md 8 in OpenJUIZ/juiz).
+  </description>
+  <maintainer email="4221309+sugarsweetrobotics@users.noreply.github.com">ysuga</maintainer>
+  <license>MIT OR Apache-2.0</license>
+  <url type="repository">https://github.com/OpenJUIZ/juiz_ros2_broker</url>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <buildtool_depend>ament_cmake_python</buildtool_depend>
+  <buildtool_depend>rosidl_default_generators</buildtool_depend>
+
+  <exec_depend>rosidl_default_runtime</exec_depend>
+
+  <member_of_group>rosidl_interface_packages</member_of_group>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

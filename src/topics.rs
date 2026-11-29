@@ -6,6 +6,9 @@
 //! - 型: 出すときは Topic の schema から juiz_idl の `ros2::export_ros2` で ROS の型の記述を作り、rustorb-dds-ros2 の
 //!   TypeLibrary で DynamicType と RIHS01 にする。取り込むときは ROS の型を juiz_idl の `ros2::import_message` で
 //!   juiz の型にする (`juiz idl import-ros2` と同じ指紋)。値はフィールド名で対応させる ([`crate::convert`])。
+//! - 汎用の型 (§8): 型の無い Topic や ROS の型に組めない型の Topic は、`generic_value: true` のとき (と
+//!   `topics[].type: juiz_msgs/msg/Value` と書いたとき) `juiz_msgs/msg/Value` に MessagePack のまま入れて出す。
+//!   出す・取り込む Topic の名前付き型は覚えておき、`/juiz/get_schema` (crate::schema_service) で答える。
 //! - 二重配送 (§9): 書き手の USER_DATA に `juiz=<System の UUID>;` を載せ、その印のある書き手の標本は
 //!   `from_juiz: true` でなければ取り込まない。自分の participant の書いた標本は取り込まない。
 
@@ -21,7 +24,7 @@ use juiz_idl::ros2::{
 use juiz_sdk::broker_cabi::{BrokerError, TopicDecl, TopicInfo, TopicPublisher, TopicSink, TopicSubscriber};
 use juiz_sdk::log;
 use juiz_types::{read_value, DataType, TypeSchema};
-use rustorb_dds_ros2::{MessageType, Node, QosProfile, RosPublisher, TypeLibrary, UserData};
+use rustorb_dds_ros2::{MessageType, Node, QosProfile, RosPublisher, TypeLibrary, UserData, Value as RosValue};
 use serde_json::Value;
 
 use crate::conf::{Direction, Export, Ros2Conf, TopicEntry};
@@ -100,8 +103,9 @@ struct Import {
     entry: TopicEntry,
     ros_name: String,
     message: MessageType,
-    juiz_type: DataType,
-    schema: Value,
+    /// juiz の型。汎用の型 (juiz_msgs/msg/Value) で取り込む Topic は None (型なし、§8.2)
+    juiz_type: Option<DataType>,
+    schema: Option<Value>,
     qos: QosProfile,
 }
 
@@ -120,6 +124,8 @@ struct Inner {
     export_names: HashMap<String, String>,
     export_renames: HashMap<String, String>,
     imports: Vec<Import>,
+    /// 出す・取り込む Topic の名前付き型 (覚えた順、§8.3)
+    known: Mutex<Vec<DataType>>,
     once: Once,
 }
 
@@ -159,7 +165,7 @@ impl TopicLayer {
         );
         // .msg の探し先 (§7.6): conf の msg_paths → AMENT_PREFIX_PATH の share → 同梱の標準メッセージ
         let mut library = TypeLibrary::with_dirs(conf.msg_paths.iter());
-        for (name, text) in std_msgs::BUNDLED {
+        for (name, text) in std_msgs::BUNDLED.iter().chain(std_msgs::JUIZ_MSGS).chain(std_msgs::JUIZ_SRVS) {
             library.add_text(name, text).expect("the bundled messages have valid names");
         }
         let mut export_names = HashMap::new();
@@ -193,9 +199,15 @@ impl TopicLayer {
             export_names,
             export_renames,
             imports: Vec::new(),
+            known: Mutex::default(),
             once: Once::default(),
         };
         inner.imports = inner.prepare_imports();
+        for i in inner.imports.iter() {
+            if let Some(t) = &i.juiz_type {
+                inner.remember(t);
+            }
+        }
         Ok(TopicLayer { inner: Arc::new(inner) })
     }
 
@@ -203,8 +215,23 @@ impl TopicLayer {
         self.inner
             .imports
             .iter()
-            .map(|i| TopicDecl { name: i.entry.juiz.clone(), schema: Some(i.schema.clone()) })
+            .map(|i| TopicDecl { name: i.entry.juiz.clone(), schema: i.schema.clone() })
             .collect()
+    }
+
+    /// 覚えている名前付き型から、`type_name` (完全名か識別子) と `fingerprint` (空なら問わない) に合う型 (§8.3)
+    pub fn find_type(&self, type_name: &str, fingerprint: &str) -> Option<DataType> {
+        self.inner.find_type(type_name, fingerprint)
+    }
+
+    /// 型の名前から schema を引くサービスを出すか (conf の schema_service)
+    pub fn schema_service(&self) -> bool {
+        self.inner.conf.schema_service
+    }
+
+    /// Topic の層のノード (サービスを出すため)
+    pub fn library(&self) -> std::sync::MutexGuard<'_, TypeLibrary> {
+        self.inner.library.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn publish(&self, topic: TopicInfo) -> Result<Option<Box<dyn TopicPublisher>>, BrokerError> {
@@ -224,10 +251,35 @@ impl Inner {
             ..Default::default()
         }
         .with_ament_prefix_path();
-        for (name, text) in std_msgs::BUNDLED {
+        for (name, text) in std_msgs::BUNDLED.iter().chain(std_msgs::JUIZ_MSGS) {
             o.texts.insert(name.to_string(), text.to_string());
         }
         o
+    }
+
+    /// 名前付き型を覚える (中の名前付き型も、§8.3)
+    fn remember(&self, t: &DataType) {
+        let mut named = Vec::new();
+        collect_named(t, &mut named);
+        let mut known = self.known.lock().unwrap_or_else(|e| e.into_inner());
+        for n in named {
+            if !known.iter().any(|k| k == n) {
+                known.push(n.clone());
+            }
+        }
+    }
+
+    fn find_type(&self, type_name: &str, fingerprint: &str) -> Option<DataType> {
+        let (full, pinned) = match type_name.split_once('@') {
+            Some((f, p)) => (f, Some(p)),
+            None => (type_name, None),
+        };
+        let fingerprint = pinned.or(if fingerprint.is_empty() { None } else { Some(fingerprint) });
+        let known = self.known.lock().unwrap_or_else(|e| e.into_inner());
+        known
+            .iter()
+            .find(|t| t.full_name().as_deref() == Some(full) && fingerprint.is_none_or(|f| t.fingerprint() == f))
+            .cloned()
     }
 
     /// conf の from_ros・both の項目から、取り込む Topic の型を決める (§5.2 の 1)。決められないものは warn で除く
@@ -238,6 +290,22 @@ impl Inner {
             let (Some(ros_name), Some(ros_type)) = (&entry.ros_name, &entry.ros_type) else { continue };
             let ros_type = crate::type_map::full_ros_type(ros_type);
             let r = (|| -> Result<Import, String> {
+                if ros_type == std_msgs::VALUE {
+                    let message = self
+                        .library
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .message(&ros_type)
+                        .map_err(|e| format!("{e}"))?;
+                    return Ok(Import {
+                        entry: entry.clone(),
+                        ros_name: ros_name.clone(),
+                        message,
+                        juiz_type: None,
+                        schema: None,
+                        qos: self.conf.qos_of(Some(entry)).map_err(|e| e.to_string())?,
+                    });
+                }
                 let message = self
                     .library
                     .lock()
@@ -263,8 +331,8 @@ impl Inner {
                     entry: entry.clone(),
                     ros_name: ros_name.clone(),
                     message,
-                    juiz_type,
-                    schema: serde_json::to_value(schema).map_err(|e| e.to_string())?,
+                    juiz_type: Some(juiz_type),
+                    schema: Some(serde_json::to_value(schema).map_err(|e| e.to_string())?),
                     qos,
                 })
             })();
@@ -274,7 +342,7 @@ impl Inner {
                         "juiz_ros2_broker: takes the ROS 2 topic '{}' ({ros_type}) in as the juiz topic '{}' ({})",
                         i.ros_name,
                         i.entry.juiz,
-                        i.juiz_type.display_name()
+                        i.juiz_type.as_ref().map(DataType::display_name).unwrap_or_else(|| "no type".to_owned())
                     );
                     out.push(i)
                 }
@@ -312,28 +380,59 @@ impl Inner {
             }
             None
         };
-        let Some(schema) = topic.schema.clone() else {
-            if this.conf.generic_value && this.once.first(&format!("generic:{}", topic.name)) {
-                log::warn!(
-                    "juiz_ros2_broker: topic '{}' has no type; generic_value (juiz_msgs/msg/Value) is not supported yet (#670)",
-                    topic.name
-                );
-            }
-            return not_exported("it has no type", false);
+        let juiz_type = match topic.schema.clone() {
+            None => None,
+            Some(schema) => match serde_json::from_value::<TypeSchema>(schema)
+                .map_err(|e| e.to_string())
+                .and_then(|s| s.data_type().map_err(|e| e.to_string()))
+            {
+                Ok(t) => Some(t),
+                Err(e) => return not_exported(&format!("its type can not be read ({e})"), true),
+            },
         };
-        let juiz_type = match serde_json::from_value::<TypeSchema>(schema).map_err(|e| e.to_string()).and_then(|s| s.data_type().map_err(|e| e.to_string())) {
-            Ok(t) => t,
-            Err(e) => return not_exported(&format!("its type can not be read ({e})"), true),
+        // 汎用の型 (§8.2) で出すときの type_name・fingerprint
+        let generic_of = |t: Option<&DataType>| {
+            Some(GenericMeta {
+                type_name: t.map(DataType::display_name).unwrap_or_default(),
+                fingerprint: t.map(DataType::fingerprint).unwrap_or_default(),
+            })
         };
-        match &juiz_type {
-            DataType::Any => return not_exported("its type is any", false),
-            DataType::Image => return not_exported("image topics are not supported yet", false),
-            _ => {}
+        let value_message = || this.library.lock().unwrap_or_else(|e| e.into_inner()).message(std_msgs::VALUE);
+        let forced = entry
+            .and_then(|e| e.ros_type.as_deref())
+            .is_some_and(|t| crate::type_map::full_ros_type(t) == std_msgs::VALUE);
+        let generic_value = this.conf.generic_value;
+        let (message, generic) = match &juiz_type {
+            Some(DataType::Image) => return not_exported("image topics are not supported yet", false),
+            t if forced => match value_message() {
+                Ok(m) => (m, generic_of(t.as_ref())),
+                Err(e) => return not_exported(&e.to_string(), true),
+            },
+            None if !generic_value => return not_exported("it has no type", false),
+            Some(DataType::Any) if !generic_value => return not_exported("its type is any", false),
+            None | Some(DataType::Any) => match value_message() {
+                Ok(m) => (m, generic_of(juiz_type.as_ref())),
+                Err(e) => return not_exported(&e.to_string(), true),
+            },
+            Some(t) => match this.ros_type_of(&topic.name, t, entry) {
+                Ok(m) => (m, None),
+                Err(e) if generic_value => {
+                    log::info!(
+                        "juiz_ros2_broker: topic '{}' is exported as {} ({e})",
+                        topic.name,
+                        std_msgs::VALUE
+                    );
+                    match value_message() {
+                        Ok(m) => (m, generic_of(Some(t))),
+                        Err(e) => return not_exported(&e.to_string(), true),
+                    }
+                }
+                Err(e) => return not_exported(&e, true),
+            },
+        };
+        if let Some(t) = &juiz_type {
+            this.remember(t);
         }
-        let message = match this.ros_type_of(&topic.name, &juiz_type, entry) {
-            Ok(m) => m,
-            Err(e) => return not_exported(&e, true),
-        };
         let ros_name = match entry.and_then(|e| e.ros_name.clone()) {
             Some(n) => n,
             None => {
@@ -371,7 +470,7 @@ impl Inner {
         log::info!(
             "juiz_ros2_broker: exports topic '{}' ({}) as the ROS 2 topic '{ros_name}' ({})",
             topic.name,
-            juiz_type.display_name(),
+            juiz_type.as_ref().map(DataType::display_name).unwrap_or_else(|| "no type".to_owned()),
             message.name()
         );
         Some(Publisher {
@@ -379,6 +478,7 @@ impl Inner {
             juiz_name: topic.name,
             ros_name,
             juiz_type,
+            generic,
             publisher,
             warned_value: AtomicBool::new(false),
             warned_qos: AtomicBool::new(false),
@@ -486,6 +586,60 @@ fn collect_records<'a>(t: &'a DataType, out: &mut Vec<&'a DataType>) {
     }
 }
 
+/// 名前付き型 (レコードと enum) を集める
+fn collect_named<'a>(t: &'a DataType, out: &mut Vec<&'a DataType>) {
+    match t {
+        DataType::Record(r) => {
+            if out.iter().any(|x| x == &t) {
+                return;
+            }
+            out.push(t);
+            for f in r.fields.iter() {
+                collect_named(&f.data_type, out);
+            }
+        }
+        DataType::Enum(_) => {
+            if !out.iter().any(|x| x == &t) {
+                out.push(t);
+            }
+        }
+        DataType::Array(i) | DataType::Map(i) => collect_named(i, out),
+        DataType::Optional { inner, .. } => collect_named(inner, out),
+        _ => {}
+    }
+}
+
+/// 汎用の型の標本の中身を、ホストに渡す MessagePack にする (§8.2)
+pub fn generic_to_msgpack(v: &RosValue) -> Result<Vec<u8>, String> {
+    let encoding = match v.get("encoding") {
+        Some(RosValue::String(s)) => s.as_str(),
+        _ => "",
+    };
+    let data: Vec<u8> = match v.get("data") {
+        Some(RosValue::Bytes(b)) => b.clone(),
+        Some(RosValue::List(l)) => l
+            .iter()
+            .map(|x| match x {
+                RosValue::UInt(u) if *u <= 255 => Ok(*u as u8),
+                RosValue::Int(i) if (0..=255).contains(i) => Ok(*i as u8),
+                _ => Err("data is not bytes".to_owned()),
+            })
+            .collect::<Result<_, _>>()?,
+        _ => return Err("the message has no data".to_owned()),
+    };
+    match encoding {
+        "" | "msgpack" => {
+            rmp_serde::from_slice::<Value>(&data).map_err(|e| format!("data is not MessagePack ({e})"))?;
+            Ok(data)
+        }
+        "json" => {
+            let v: Value = serde_json::from_slice(&data).map_err(|e| format!("data is not JSON ({e})"))?;
+            rmp_serde::to_vec(&v).map_err(|e| e.to_string())
+        }
+        other => Err(format!("unknown encoding '{other}' (msgpack or json)")),
+    }
+}
+
 /// 取り込みのスレッド。標本を順に juiz の値にして sink に渡す (broker-plugin-abi.md §16.5)
 fn take_loop(
     inner: &Inner,
@@ -526,13 +680,12 @@ fn take_loop(
                     }
                 }
             }
-            let value = i
-                .message
-                .from_data(&data)
-                .map_err(|e| e.to_string())
-                .and_then(|v| convert::from_ros(&v, &i.message, &i.juiz_type, &inner.maps))
-                .and_then(|v| read_value(&i.juiz_type, &v, "").map_err(|e| e.to_string()))
-                .and_then(|v| rmp_serde::to_vec(&v).map_err(|e| e.to_string()));
+            let value = i.message.from_data(&data).map_err(|e| e.to_string()).and_then(|v| match &i.juiz_type {
+                None => generic_to_msgpack(&v),
+                Some(t) => convert::from_ros(&v, &i.message, t, &inner.maps)
+                    .and_then(|v| read_value(t, &v, "").map_err(|e| e.to_string()))
+                    .and_then(|v| rmp_serde::to_vec(&v).map_err(|e| e.to_string())),
+            });
             let bytes = match value {
                 Ok(b) => b,
                 Err(e) => {
@@ -558,19 +711,43 @@ pub struct Publisher {
     inner: Arc<Inner>,
     juiz_name: String,
     ros_name: String,
-    juiz_type: DataType,
+    /// Topic の型 (型なしは None)
+    juiz_type: Option<DataType>,
+    /// 汎用の型で出すとき (§8.2)
+    generic: Option<GenericMeta>,
     publisher: RosPublisher,
     warned_value: AtomicBool,
     warned_qos: AtomicBool,
 }
 
+/// 汎用の型の標本の type_name・fingerprint
+#[derive(Clone, Debug)]
+struct GenericMeta {
+    type_name: String,
+    fingerprint: String,
+}
+
+/// 汎用の型の標本 (§8.1)。data はホストの MessagePack をそのまま入れる
+fn generic_value(meta: &GenericMeta, msgpack: &[u8]) -> RosValue {
+    RosValue::Struct(vec![
+        ("type_name".to_owned(), RosValue::String(meta.type_name.clone())),
+        ("fingerprint".to_owned(), RosValue::String(meta.fingerprint.clone())),
+        ("encoding".to_owned(), RosValue::String("msgpack".to_owned())),
+        ("data".to_owned(), RosValue::Bytes(msgpack.to_vec())),
+    ])
+}
+
 impl TopicPublisher for Publisher {
     fn write(&self, value: &[u8]) -> Result<(), BrokerError> {
-        let r = rmp_serde::from_slice::<Value>(value)
-            .map_err(|e| format!("not MessagePack ({e})"))
-            .and_then(|v| read_value(&self.juiz_type, &v, "").map_err(|e| e.to_string()))
-            .and_then(|v| convert::to_ros(&v, self.publisher.message_type(), &self.inner.maps))
-            .and_then(|v| self.publisher.publish(&v).map_err(|e| e.to_string()));
+        let r = match (&self.generic, &self.juiz_type) {
+            (Some(meta), _) => self.publisher.publish(&generic_value(meta, value)).map_err(|e| e.to_string()),
+            (None, Some(t)) => rmp_serde::from_slice::<Value>(value)
+                .map_err(|e| format!("not MessagePack ({e})"))
+                .and_then(|v| read_value(t, &v, "").map_err(|e| e.to_string()))
+                .and_then(|v| convert::to_ros(&v, self.publisher.message_type(), &self.inner.maps))
+                .and_then(|v| self.publisher.publish(&v).map_err(|e| e.to_string())),
+            (None, None) => Err("the topic has no type".to_owned()),
+        };
         if let Err(e) = r {
             // 送れない値があっても送り手を止めない (§7.3)。最初の 1 回は warn、以後は debug
             if !self.warned_value.swap(true, Ordering::Relaxed) {
@@ -678,6 +855,72 @@ mod tests {
             l.message("std_msgs/msg/String").unwrap().type_hash().to_string(),
             "RIHS01_df668c740482bbd48fb39d76a70dfd4bd59db1288021743503259e948f6b1a18"
         );
+    }
+
+    /// `juiz idl export-ros2` で書いたパッケージを rustorb-dds-ros2 で読んだ型ハッシュは、ブローカーが同じ型の Topic に
+    /// 付けるもの (export_ros2 の文を add_text したもの) と同じ (ros2-broker.md §7.9、#670)
+    #[test]
+    fn exported_packages_have_the_hash_of_the_broker() {
+        let dir = std::env::temp_dir().join(format!("juiz_ros2_export_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("robot.jidl"),
+            "namespace acme.robot;\nimport idl \"juiz_std/geometry.jidl\";\nenum Mode { Idle, Run } = Idle;\n\
+             record Wheel { double speed = 0.0; int id = 0; }\n\
+             record Status { string name = \"\"; Mode mode = \"Idle\"; array<Wheel> wheels = []; bytes blob = \"\"; \
+             double? limit = null; juiz_std.geometry.Twist twist; }\n",
+        )
+        .unwrap();
+        let model = juiz_idl::load_files(&[dir.join("robot.jidl")]).unwrap();
+        let packages =
+            juiz_idl::ros2::export_ros2_packages(&model.types, &juiz_idl::ros2::Ros2PackageOptions::default(), false)
+                .unwrap();
+        let out = dir.join("out");
+        juiz_idl::write_files(&packages.files, &out).unwrap();
+        let mut from_files = TypeLibrary::with_dirs([&out]);
+        let mut broker = TypeLibrary::new();
+        for (n, t) in std_msgs::BUNDLED {
+            from_files.add_text(n, t).unwrap();
+            broker.add_text(n, t).unwrap();
+        }
+        let status = model.get_type("acme.robot.Status").unwrap();
+        let ex = export_ros2(status, &Ros2ExportOptions::default()).unwrap();
+        for m in ex.messages.iter() {
+            broker.add_text(&m.ros_type, &m.text).unwrap();
+        }
+        for name in ["acme_robot_msgs/msg/Status", "acme_robot_msgs/msg/Wheel"] {
+            assert!(from_files.find_file(&rustorb_dds_ros2::names::TypeName::parse(name).unwrap()).is_some(), "{name}");
+            assert_eq!(
+                from_files.message(name).unwrap().type_hash(),
+                broker.message(name).unwrap().type_hash(),
+                "{name}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn generic_values_to_msgpack() {
+        let msg = |enc: &str, data: Vec<u8>| {
+            RosValue::Struct(vec![
+                ("encoding".into(), RosValue::String(enc.into())),
+                ("data".into(), RosValue::Bytes(data)),
+            ])
+        };
+        let mp = rmp_serde::to_vec(&serde_json::json!({"a": 1})).unwrap();
+        assert_eq!(generic_to_msgpack(&msg("msgpack", mp.clone())).unwrap(), mp);
+        assert_eq!(generic_to_msgpack(&msg("", mp.clone())).unwrap(), mp);
+        let from_json = generic_to_msgpack(&msg("json", b"{\"a\": 1}".to_vec())).unwrap();
+        assert_eq!(rmp_serde::from_slice::<Value>(&from_json).unwrap(), serde_json::json!({"a": 1}));
+        assert!(generic_to_msgpack(&msg("json", b"{".to_vec())).is_err());
+        assert!(generic_to_msgpack(&msg("cbor", mp.clone())).is_err());
+        assert!(generic_to_msgpack(&msg("msgpack", vec![0xc1])).is_err());
+        let list = RosValue::Struct(vec![
+            ("encoding".into(), RosValue::String("msgpack".into())),
+            ("data".into(), RosValue::List(mp.iter().map(|b| RosValue::UInt(*b as u64)).collect())),
+        ]);
+        assert_eq!(generic_to_msgpack(&list).unwrap(), mp);
     }
 
     #[test]

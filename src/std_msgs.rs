@@ -27,3 +27,15 @@ pub const BUNDLED: &[(&str, &str)] = &[
     ("std_msgs/msg/Int64", include_str!("../ros2_msgs/std_msgs/msg/Int64.msg")),
     ("std_msgs/msg/String", include_str!("../ros2_msgs/std_msgs/msg/String.msg")),
 ];
+
+/// juiz_msgs (ros2/juiz_msgs、ros2-broker.md §8.1) の .msg
+pub const JUIZ_MSGS: &[(&str, &str)] = &[("juiz_msgs/msg/Value", include_str!("../ros2/juiz_msgs/msg/Value.msg"))];
+
+/// juiz_msgs の .srv
+pub const JUIZ_SRVS: &[(&str, &str)] =
+    &[("juiz_msgs/srv/GetSchema", include_str!("../ros2/juiz_msgs/srv/GetSchema.srv"))];
+
+/// 汎用の型 (§8)
+pub const VALUE: &str = "juiz_msgs/msg/Value";
+/// 型の名前から schema を引くサービスの型 (§8.3)
+pub const GET_SCHEMA: &str = "juiz_msgs/srv/GetSchema";

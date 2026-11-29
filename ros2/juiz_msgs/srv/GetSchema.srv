@@ -1,0 +1,15 @@
+# Gives the schema of a juiz type (docs/spec/ros2-broker.md 8.3 in OpenJUIZ/juiz).
+# juiz_ros2_broker serves this as /juiz/get_schema, and answers only the types it knows
+# (those of the topics it writes or reads): call it with a timeout.
+
+# The full name (robot.geometry.Pose2D) or the identifier (robot.geometry.Pose2D@sha256:...) of the type
+string type_name
+# The fingerprint (sha256:...) the type must have. Empty for any
+string fingerprint
+---
+# <full name>@sha256:...
+string identifier
+# The schema as JSON (the same as type/schema of juiz)
+string schema
+# The JIDL declarations of the type
+string jidl
