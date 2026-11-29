@@ -190,11 +190,24 @@ probe_type_description() { # dir
   # rclpy のノードの型記述サービスと、DDS の TypeObject (§7.7 の調べ)
   ros2 service list --no-daemon >"$dir/services.log" 2>&1
   grep get_type_description "$dir/services.log"
-  "$BIN" probe-types /ros_probe >"$dir/typeobject_rclpy.log" 2>&1
-  cat "$dir/typeobject_rclpy.log"
   kill "$talker" 2>/dev/null
   wait "$talker" 2>/dev/null
   return $ok
+}
+
+# rclpy の書き手の独自型が DDS の TypeObject で取れるか (§7.7 の調べ、成否は問わない)。
+# juiz の読み手 (rustorb-dds は自分の型の TypeInformation を出す) の無い topic で見る
+probe_typeobject_rclpy() { # dir
+  local dir=$1
+  bash -c "set +u; source '$OUT/ws_probe/install/setup.bash'; exec timeout 25 python3 '$ROOT/scripts/ros2-probe-talker.py' /typeobject_probe" \
+    >"$dir/probe_talker_typeobject.log" 2>&1 &
+  local talker=$!
+  sleep 3
+  "$BIN" probe-types /typeobject_probe >"$dir/typeobject_rclpy.log" 2>&1
+  cat "$dir/typeobject_rclpy.log"
+  kill "$talker" 2>/dev/null
+  wait "$talker" 2>/dev/null
+  return 0
 }
 
 # rclcpp (demo_nodes_cpp の talker) の topic の型が DDS の TypeObject で取れるか (§7.7 の調べ、成否は問わない)
@@ -293,6 +306,7 @@ for rmw in "${RMW_LIST[@]}"; do
   check "$rmw: demo talker -> /ros_chatter" bash -c \
     "timeout 10 ros2 run demo_nodes_cpp talker --ros-args -r chatter:=ros_chatter >'$dir/talker.log' 2>&1; grep -q 'RECV ros_chatter {\"data\":\"Hello World: ' '$dir/juiz.log'"
   check "$rmw: rclpy probe_msgs/msg/Probe -> /ros_probe (type description service)" probe_type_description "$dir"
+  probe_typeobject_rclpy "$dir"
   probe_typeobject_rclcpp "$dir"
   for f in "$dir/typeobject_rclpy.log" "$dir/typeobject_rclcpp.log"; do
     while read -r line; do RESULTS+=("INFO $rmw: $line"); done < <(grep '^TYPEOBJECT' "$f" 2>/dev/null)

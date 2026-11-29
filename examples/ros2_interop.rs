@@ -240,6 +240,10 @@ fn probe_types(topics: &[String]) {
             let hash = rustorb_dds_ros2::UserData::parse(&w.user_data).type_hash();
             println!("WRITER {topic} {} {}", w.type_name, hash.map(|h| h.to_string()).unwrap_or_else(|| "-".to_owned()));
         }
+        // discover_topic_type は読み手の TypeInformation も使うので、読み手も書いておく
+        for r in dp.discovered_subscriptions(Some(&dds)) {
+            println!("READER {topic} {}", r.type_name);
+        }
         match ty {
             Some(t) => println!("TYPEOBJECT {topic} yes {}", t.get_name()),
             None => println!("TYPEOBJECT {topic} no"),

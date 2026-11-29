@@ -15,7 +15,8 @@ from probe_msgs.msg import Part, Probe
 def main():
     rclpy.init()
     node = Node("probe_talker")
-    pub = node.create_publisher(Probe, "/ros_probe", 10)
+    topic = sys.argv[1] if len(sys.argv) > 1 else "/ros_probe"
+    pub = node.create_publisher(Probe, topic, 10)
     n = [0]
 
     def tick():
