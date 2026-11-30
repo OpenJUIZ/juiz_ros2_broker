@@ -1,0 +1,10 @@
+// juiz の側の独自型。ROS 2 ブローカーは demo.robot.BatteryState を demo_robot_msgs/msg/BatteryState として出す
+// (名前の規則は ros2-broker.md §7.8)。ROS 2 の側のパッケージは juiz idl export-ros2 types/robot.jidl で書き出す
+namespace demo.robot;
+
+record BatteryState {
+    string name = "";
+    double voltage = 0.0;
+    double percentage = 0.0;
+    boolean charging = false;
+}
