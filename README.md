@@ -199,6 +199,10 @@ ROS 2 の標準メッセージのうち juiz_std に対応するもの(と std_m
 
 conf の `plugins.broker_factories.juiz_ros2_broker` でライブラリ(`libjuiz_ros2_broker.so` など)のあるディレクトリを書いて読むこともできます(組み込みより優先されます)。
 
+## サンプル
+
+[examples/](examples/) に、pip の `juiz-cli` と Python の Process だけで動くサンプルがあります。juiz と ROS 2 の talker / listener、[teleop_twist](https://github.com/OpenJUIZ/teleop_twist) で turtlesim を動かす例、独自型を両向きにやりとりする例です。
+
 ## 版
 
 版は juiz の版とそろえません。juiz と合わせるのはブローカーの ABI の版だけで、アーカイブの名前の `abi<N>` がそれです。`juiz broker install` は、その juiz が読める ABI の版のうちで一番新しいリリースを選びます。ROS 2 の Topic の層は Topic の口(broker-plugin-abi.md §16、juiz#667)を使うので、それを持つ juiz で使えます。
@@ -224,6 +228,10 @@ scripts/ros2-interop.sh        # Fast DDS と Cyclone DDS で ros2 topic echo / 
 
 cargo build --release --example ros2_image_relay
 scripts/ros2-image-bench.sh    # 画像・点群の確かめと、720p・4K の往復の時間 (rclpy の中継と比べる)
+
+# examples/ のサンプルを pip の juiz-cli で動かす (demo_nodes_cpp・turtlesim・colcon が要る)
+cargo build --release && scripts/package.sh x86_64-unknown-linux-gnu
+ARCHIVE=$(ls dist/*.tar.gz) scripts/ros2-examples.sh
 ```
 
 juiz_msgs の読み取りライブラリの試験は ROS 2 なしでも走ります(本体の CI でも走らせています)。

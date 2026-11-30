@@ -18,6 +18,11 @@ on:
       - "Cargo.lock"
       - "juiz-rev.txt"
   workflow_dispatch:
+    inputs:
+      from_release:
+        description: "examples: ビルドしたアーカイブでなく Releases から juiz broker install ros2 で入れる (リリースの確かめ)"
+        type: boolean
+        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -25,6 +30,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # examples のジョブが pip で入れる juiz-cli の版 (利用者と同じ道で確かめる。Python の -> str の Topic の型は 0.6.1 から)
+  JUIZ_CLI_VERSION: "0.6.1"
 
 jobs:
   interop:
@@ -83,4 +90,54 @@ jobs:
           path: |
             target/ros2-interop
             target/ros2-image-bench
+          if-no-files-found: ignore
+
+  # examples/ のサンプルを、利用者と同じ道 (pip install juiz-cli → juiz broker install ros2) で ROS 2 と動かす
+  # (scripts/ros2-examples.sh)。talker/listener、turtlesim、独自型の両向き
+  examples:
+    name: Examples (pip juiz-cli, ROS 2 Jazzy)
+    runs-on: ubuntu-24.04
+    container: ros:jazzy
+    steps:
+      - name: Install packages
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends curl git ca-certificates build-essential python3-pip \
+            python3-colcon-common-extensions ros-jazzy-demo-nodes-cpp ros-jazzy-turtlesim ros-jazzy-geometry-msgs \
+            ros-jazzy-rosidl-default-generators ros-jazzy-ros2topic
+          # 埋め込みの Python が pyjuiz を読めるよう、システムの Python に入れる (rclpy と同じ場所)
+          python3 -m pip install --break-system-packages "juiz-cli==${JUIZ_CLI_VERSION}"
+          juiz --version
+
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: ${{ !inputs.from_release }}
+
+      - uses: Swatinem/rust-cache@v2
+        if: ${{ !inputs.from_release }}
+        with:
+          key: ros2-examples-${{ hashFiles('juiz-rev.txt') }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build the archive
+        if: ${{ !inputs.from_release }}
+        shell: bash
+        run: |
+          cargo build --release
+          scripts/package.sh x86_64-unknown-linux-gnu dist
+          echo "ARCHIVE=$(ls "$PWD"/dist/*.tar.gz)" >> "$GITHUB_ENV"
+
+      - name: scripts/ros2-examples.sh
+        shell: bash
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          scripts/ros2-examples.sh
+
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ros2-examples
+          path: target/ros2-examples
           if-no-files-found: ignore

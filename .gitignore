@@ -2,3 +2,10 @@
 /.juiz
 /dist
 __pycache__/
+# examples/ で作るもの (README の手順)
+/examples/*/gen/
+/examples/custom_types/idl/
+/examples/custom_types/ros2_ws/build/
+/examples/custom_types/ros2_ws/install/
+/examples/custom_types/ros2_ws/log/
+/examples/custom_types/ros2_ws/src/demo_robot_msgs/
