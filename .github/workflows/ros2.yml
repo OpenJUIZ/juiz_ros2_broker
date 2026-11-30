@@ -30,8 +30,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  # examples のジョブが pip で入れる juiz-cli の版 (利用者と同じ道で確かめる)
-  JUIZ_CLI_VERSION: "0.6.0"
+  # examples のジョブが pip で入れる juiz-cli の版 (利用者と同じ道で確かめる。Python の -> str の Topic の型は 0.6.1 から)
+  JUIZ_CLI_VERSION: "0.6.1"
 
 jobs:
   interop:
