@@ -142,7 +142,7 @@ fn takes_the_type_from_the_writers_node() -> JuizResult<()> {
             let pf = process_factory_create(manifest, record)?;
             let w = cb.worker_mut();
             w.store_mut().processes.register_factory(&type_name, pf)?;
-            let p = w.create_process_ref(&ProcessManifest::new("td_record").name("record0").use_memo(false))?;
+            let p = w.create_process(&ProcessManifest::new("td_record").name("record0").use_memo(false))?;
             w.process_subscribe_topic(p, &"msg".to_owned(), TopicManifest::new("probe"))?;
             // 取り込んだ型は .msg から取り込んだのと同じ形 (定数は型記述に無いので入らない)
             let schema = cb.type_schema("ros2.probe_msgs.msg.Probe")?;
@@ -199,7 +199,7 @@ fn serves_the_types_of_its_topics() -> JuizResult<()> {
             let pf = process_factory_create(manifest, make_pose)?;
             let w = cb.worker_mut();
             w.store_mut().processes.register_factory(&type_name, pf)?;
-            let p = w.create_process_ref(&ProcessManifest::new("td_pose").name("pose0").use_memo(false))?;
+            let p = w.create_process(&ProcessManifest::new("td_pose").name("pose0").use_memo(false))?;
             w.process_publish_topic(p, TopicManifest::new("td_pose"))?;
         }
         let participant = RosParticipant::with_config(ParticipantConfig::localhost(TEST_DOMAIN)).unwrap();

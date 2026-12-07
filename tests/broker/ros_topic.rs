@@ -78,7 +78,7 @@ fn create(system: &System, type_name: &str, name: &str) -> JuizResult<ProcessPtr
         .core_broker()
         .lock_mut()?
         .worker_mut()
-        .create_process_ref(&ProcessManifest::new(type_name).name(name).use_memo(false))
+        .create_process(&ProcessManifest::new(type_name).name(name).use_memo(false))
 }
 
 fn publish(system: &System, p: &ProcessPtr, topic: &str) -> JuizResult<()> {

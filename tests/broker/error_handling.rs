@@ -85,7 +85,7 @@ fn ros2_timeout_and_frame_limit() -> JuizResult<()> {
             let pm = ProcessManifest::new("ros2_slow").use_memo(false).add_int_arg("ms", "ms", 0);
             let pf = process_factory_create(pm, slow)?;
             worker.store_mut().processes.register_factory("ros2_slow", pf)?;
-            worker.create_process_ref(&ProcessManifest::new("ros2_slow").name("slow0").use_memo(false))?;
+            worker.create_process(&ProcessManifest::new("ros2_slow").name("slow0").use_memo(false))?;
         }
         let proxy = proxy(&jvalue!({
             "name": broker_name,
