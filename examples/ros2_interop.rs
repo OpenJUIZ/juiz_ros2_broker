@@ -257,13 +257,13 @@ fn run(msg_dir: PathBuf) -> JuizResult<()> {
                 cb.worker_mut().store_mut().processes.register_factory(&type_name, pf)?;
             }
             for (t, topic) in [("say", "chatter"), ("twist", "cmd_vel"), ("status", "status"), ("untyped", "untyped")] {
-                let p = cb.worker_mut().create_process_ref(&ProcessManifest::new(t).name(&format!("{t}0")).use_memo(false))?;
+                let p = cb.worker_mut().create_process(&ProcessManifest::new(t).name(&format!("{t}0")).use_memo(false))?;
                 cb.worker_mut().process_publish_topic(p.clone(), TopicManifest::new(topic))?;
                 publishers.push(p);
             }
             // ROS 2 の service として出す (§17.3)
-            cb.worker_mut().create_process_ref(&ProcessManifest::new("scale_wheel").name("scale0").use_memo(false))?;
-            cb.worker_mut().create_process_ref(&ProcessManifest::new("add").name("add0").use_memo(false))?;
+            cb.worker_mut().create_process(&ProcessManifest::new("scale_wheel").name("scale0").use_memo(false))?;
+            cb.worker_mut().create_process(&ProcessManifest::new("add").name("add0").use_memo(false))?;
             for (t, topic) in [
                 ("recv_chatter", "ros_chatter"),
                 ("recv_twist", "ros_twist"),
@@ -272,7 +272,7 @@ fn run(msg_dir: PathBuf) -> JuizResult<()> {
                 // 型が取れるまで Topic は無いが、subscribe 側は先に作っておける (取り込まれたらつながる)
                 ("recv_probe", "ros_probe"),
             ] {
-                let p = cb.worker_mut().create_process_ref(&ProcessManifest::new(t).name(&format!("{t}0")).use_memo(false))?;
+                let p = cb.worker_mut().create_process(&ProcessManifest::new(t).name(&format!("{t}0")).use_memo(false))?;
                 cb.worker_mut().process_subscribe_topic(p, &"msg".to_owned(), TopicManifest::new(topic))?;
             }
         }

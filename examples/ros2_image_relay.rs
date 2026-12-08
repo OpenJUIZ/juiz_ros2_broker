@@ -82,7 +82,7 @@ fn main() -> JuizResult<()> {
                 cb.worker_mut().store_mut().processes.register_factory(&type_name, pf)?;
             }
             for (t, arg, from, to) in [("relay_image", "img", "image_in", "image_out"), ("relay_cloud", "msg", "cloud_in", "cloud_out")] {
-                let p = cb.worker_mut().create_process_ref(&ProcessManifest::new(t).name(&format!("{t}0")).use_memo(false))?;
+                let p = cb.worker_mut().create_process(&ProcessManifest::new(t).name(&format!("{t}0")).use_memo(false))?;
                 cb.worker_mut().process_subscribe_topic(p.clone(), &arg.to_owned(), TopicManifest::new(from))?;
                 cb.worker_mut().process_publish_topic(p, TopicManifest::new(to))?;
             }

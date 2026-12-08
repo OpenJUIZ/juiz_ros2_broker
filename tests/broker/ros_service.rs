@@ -16,7 +16,7 @@ use std::time::Duration;
 use crate::common::*;
 use juiz_core::env_logger;
 use juiz_core::prelude::*;
-use juiz_sdk::process_identifier::ProcessIdentifier;
+use juiz_sdk::identifier::ProcessIdentifier;
 use juiz_sdk::types::{DataType, TypeSchema};
 use rustorb_dds::rpc::{Replier, Requester, RpcConfig};
 use rustorb_dds::{DomainParticipant, DynamicData, ParticipantConfig};
@@ -51,7 +51,7 @@ fn create_add(system: &System, name: &str, register: bool) -> JuizResult<()> {
         let pf = process_factory_create(manifest, add)?;
         cb.worker_mut().store_mut().processes.register_factory("rs_add", pf)?;
     }
-    cb.worker_mut().create_process_ref(&ProcessManifest::new("rs_add").name(name).use_memo(false))?;
+    cb.worker_mut().create_process(&ProcessManifest::new("rs_add").name(name).use_memo(false))?;
     Ok(())
 }
 
@@ -168,7 +168,7 @@ fn serves_processes() -> JuizResult<()> {
 
         // Process を消すと出すのをやめる
         let add0 = find(system, "add0")?;
-        system.core_broker().lock_mut()?.worker_mut().destroy_process_ref(&add0)?;
+        system.core_broker().lock_mut()?.worker_mut().destroy_process(&add0)?;
         assert!(ros_call(&add, &rs_add, 1, 1).is_none(), "/juiz/add still answers");
         Ok(())
     })
@@ -292,7 +292,7 @@ fn serves_and_calls_back() -> JuizResult<()> {
             let pf = process_factory_create(manifest, add)?;
             cb.worker_mut().store_mut().processes.register_factory("rs_add", pf)?;
             cb.worker_mut()
-                .create_process_ref(&ProcessManifest::new("rs_add").name("add0").namespace("math").use_memo(false))?;
+                .create_process(&ProcessManifest::new("rs_add").name("add0").namespace("math").use_memo(false))?;
         }
         let remote = find(system, "remote_add")?;
         let deadline = std::time::Instant::now() + Duration::from_secs(30);
